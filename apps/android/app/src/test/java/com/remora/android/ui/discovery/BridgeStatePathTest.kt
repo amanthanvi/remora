@@ -1,9 +1,16 @@
 package com.remora.android.ui.discovery
 
+import com.remora.android.state.SshSessionAdmissionCoordinator
+import com.remora.android.state.SshSessionMappings
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BridgeStatePathTest {
@@ -67,6 +74,84 @@ class BridgeStatePathTest {
 
         assertSame(failure, surfaced)
         assertEquals(listOf("allow"), steps)
+    }
+
+    @Test
+    fun `overlapping SSH admissions serialize rollback and successor displacement`() = runBlocking {
+        for (successorFails in listOf(false, true)) {
+            val coordinator = SshSessionAdmissionCoordinator()
+            val mappings = SshSessionMappings().apply { record("server", "original") }
+            val liveSessions = mutableSetOf("original", "first", "successor")
+            val steps = mutableListOf<String>()
+            val firstAdmissionEntered = CompletableDeferred<Unit>()
+            val releaseFirstAdmission = CompletableDeferred<Unit>()
+            val successorRecorded = CompletableDeferred<Unit>()
+
+            suspend fun admit(sessionId: String, fails: Boolean): Result<Unit> = runCatching {
+                coordinator.withAdmission("server") {
+                    var displacedSessionId = mappings.activeSessionId("server")
+                    var sessionRecordChanged = false
+                    persistConnectionAdmissionOrCleanup(
+                        persistAndAdmit = { markAdmissionComplete ->
+                            displacedSessionId = mappings.record("server", sessionId)
+                            sessionRecordChanged = true
+                            steps += "record:$sessionId"
+                            if (sessionId == "first") {
+                                firstAdmissionEntered.complete(Unit)
+                                releaseFirstAdmission.await()
+                            } else {
+                                successorRecorded.complete(Unit)
+                            }
+                            completeConnectionAdmission(
+                                allowReconnect = {
+                                    steps += "allow:$sessionId"
+                                    if (fails) error("admission failed: $sessionId")
+                                },
+                                markAdmissionComplete = { steps += "admit:$sessionId" },
+                                displacedSessionId = displacedSessionId,
+                                currentSessionId = sessionId,
+                                closeSession = { displaced ->
+                                    check(liveSessions.remove(displaced)) { "unknown SSH session: $displaced" }
+                                    steps += "close:$displaced"
+                                },
+                            )
+                        },
+                        cleanup = {
+                            if (sessionRecordChanged) {
+                                mappings.rollbackRecord("server", sessionId, displacedSessionId)
+                                steps += "rollback:$sessionId"
+                            }
+                            if (displacedSessionId != sessionId) {
+                                check(liveSessions.remove(sessionId)) { "unknown SSH session: $sessionId" }
+                                steps += "close:$sessionId"
+                            }
+                        },
+                    )
+                }
+            }
+
+            val first = async(start = CoroutineStart.UNDISPATCHED) { admit("first", fails = true) }
+            firstAdmissionEntered.await()
+            val successor = async(start = CoroutineStart.UNDISPATCHED) {
+                admit("successor", fails = successorFails)
+            }
+
+            assertFalse(successorRecorded.isCompleted)
+            releaseFirstAdmission.complete(Unit)
+            assertTrue(first.await().isFailure)
+            val successorResult = successor.await()
+
+            assertTrue(steps.indexOf("close:first") < steps.indexOf("record:successor"))
+            if (successorFails) {
+                assertTrue(successorResult.isFailure)
+                assertEquals("original", mappings.activeSessionId("server"))
+                assertEquals(setOf("original"), liveSessions)
+            } else {
+                assertTrue(successorResult.isSuccess)
+                assertEquals("successor", mappings.activeSessionId("server"))
+                assertEquals(setOf("successor"), liveSessions)
+            }
+        }
     }
 
     @Test

@@ -158,44 +158,52 @@ fun DiscoveryScreen(
         connectedServerId: String = server.id,
         sshSessionId: String? = null,
     ) {
-        val previouslyTrackedSessionId = sshSessionId?.let {
-            appModel.sshSessionStore.activeSessionId(connectedServerId)
-        }
-        var displacedSessionId = previouslyTrackedSessionId
-        var sessionRecordChanged = false
-        persistConnectionAdmissionOrCleanup(
-            persistAndAdmit = { markAdmissionComplete ->
-                withContext(NonCancellable + Dispatchers.IO) {
-                    SavedServerStore.remember(context, server)
-                    sshSessionId?.let { sessionId ->
-                        displacedSessionId = appModel.sshSessionStore.record(connectedServerId, sessionId)
-                        sessionRecordChanged = true
-                    }
-                    completeConnectionAdmission(
-                        allowReconnect = { appModel.reconnectController.allowServerReconnect(server.id) },
-                        markAdmissionComplete = markAdmissionComplete,
-                        displacedSessionId = displacedSessionId,
-                        currentSessionId = sshSessionId,
-                        closeSession = { appModel.ssh.sshClose(it) },
-                    )
-                }
-            },
-            cleanup = {
-                runCatching { appModel.serverBridge.disconnectServer(connectedServerId) }
-                sshSessionId?.let { sessionId ->
-                    if (sessionRecordChanged) {
-                        appModel.sshSessionStore.rollbackRecord(
-                            connectedServerId,
-                            sessionId,
-                            displacedSessionId,
+        suspend fun performAdmission() {
+            val previouslyTrackedSessionId = sshSessionId?.let {
+                appModel.sshSessionStore.activeSessionId(connectedServerId)
+            }
+            var displacedSessionId = previouslyTrackedSessionId
+            var sessionRecordChanged = false
+            persistConnectionAdmissionOrCleanup(
+                persistAndAdmit = { markAdmissionComplete ->
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        SavedServerStore.remember(context, server)
+                        sshSessionId?.let { sessionId ->
+                            displacedSessionId = appModel.sshSessionStore.record(connectedServerId, sessionId)
+                            sessionRecordChanged = true
+                        }
+                        completeConnectionAdmission(
+                            allowReconnect = { appModel.reconnectController.allowServerReconnect(server.id) },
+                            markAdmissionComplete = markAdmissionComplete,
+                            displacedSessionId = displacedSessionId,
+                            currentSessionId = sshSessionId,
+                            closeSession = { appModel.ssh.sshClose(it) },
                         )
                     }
-                    if (displacedSessionId != sessionId) {
-                        runCatching { appModel.ssh.sshClose(sessionId) }
+                },
+                cleanup = {
+                    runCatching { appModel.serverBridge.disconnectServer(connectedServerId) }
+                    sshSessionId?.let { sessionId ->
+                        if (sessionRecordChanged) {
+                            appModel.sshSessionStore.rollbackRecord(
+                                connectedServerId,
+                                sessionId,
+                                displacedSessionId,
+                            )
+                        }
+                        if (displacedSessionId != sessionId) {
+                            runCatching { appModel.ssh.sshClose(sessionId) }
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
+
+        if (sshSessionId == null) {
+            performAdmission()
+        } else {
+            appModel.sshSessionStore.withAdmission(connectedServerId) { performAdmission() }
+        }
     }
     var authorizedSlingshotConnect by remember { mutableStateOf<Pair<AppSlingshotEnvironment, String>?>(null) }
     var wakingServerId by remember { mutableStateOf<String?>(null) }

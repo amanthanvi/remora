@@ -2,7 +2,22 @@ package com.remora.android.state
 
 import com.remora.android.util.LLog
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.Mutex
 import uniffi.codex_mobile_client.SshBridge
+
+internal class SshSessionAdmissionCoordinator {
+    private val admissions = ConcurrentHashMap<String, Mutex>()
+
+    suspend fun <T> withAdmission(serverId: String, block: suspend () -> T): T {
+        val admission = admissions.computeIfAbsent(serverId) { Mutex() }
+        admission.lock()
+        return try {
+            block()
+        } finally {
+            admission.unlock()
+        }
+    }
+}
 
 internal class SshSessionMappings {
     private val sessions = ConcurrentHashMap<String, String>()
@@ -28,6 +43,10 @@ internal class SshSessionMappings {
  */
 class SshSessionStore(private val ssh: SshBridge) {
     private val sessions = SshSessionMappings()
+    private val admissions = SshSessionAdmissionCoordinator()
+
+    suspend fun <T> withAdmission(serverId: String, block: suspend () -> T): T =
+        admissions.withAdmission(serverId, block)
 
     fun record(serverId: String, sessionId: String): String? {
         LLog.t("SshSessionStore", "record SSH session", fields = mapOf("serverId" to serverId, "sessionId" to sessionId))
