@@ -41,7 +41,8 @@ case "$SYNC_MODE" in
 esac
 
 echo "==> Syncing codex submodule..."
-if ! git -C "$SUBMODULE_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
+# Without its own .git, Git commands run in the submodule directory answer for this repo instead.
+if [ ! -e "$SUBMODULE_DIR/.git" ] || ! git -C "$SUBMODULE_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
     git -C "$REPO_DIR" submodule update --init --recursive shared/third_party/codex
 elif [ "$SYNC_MODE" = "--recorded-gitlink" ]; then
     git -C "$REPO_DIR" submodule update --init --recursive shared/third_party/codex
