@@ -214,9 +214,6 @@ val AppThreadSnapshot.displayTitle: String
         ?: info.title?.takeIf { it.isNotBlank() }
         ?: "Untitled session"
 
-val AppThreadSnapshot.resolvedPreview: String
-    get() = displayTitle
-
 val AppSessionSummary.displayTitle: String
     get() = preview?.takeIf { it.isNotBlank() }
         ?: title?.takeIf { it.isNotBlank() }
