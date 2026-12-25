@@ -49,7 +49,7 @@ final class ChatGPTOAuthLoopbackServer: @unchecked Sendable {
     /// Starts listening and returns the redirect URI to send to the login page.
     func start() async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async {
+            queue.async { [self] in
                 if case .failure(let error) = self.result {
                     continuation.resume(throwing: error)
                     return
