@@ -322,20 +322,7 @@ enum ChatGPTOAuth {
         codeVerifier: String,
         redirectURI: String
     ) async throws -> ChatGPTOAuthTokenBundle {
-        let components = try validateCallbackURL(callbackURL)
-
-        let queryItems = try callbackQueryItems(from: components)
-        if let error = queryItems["error"], !error.isEmpty {
-            let description = queryItems["error_description"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw ChatGPTOAuthError.oauthError(nonEmpty(description) ?? error)
-        }
-        guard queryItems["state"] == expectedState else {
-            throw ChatGPTOAuthError.stateMismatch
-        }
-        guard let code = queryItems["code"], !code.isEmpty else {
-            throw ChatGPTOAuthError.missingAuthorizationCode
-        }
-
+        let code = try authorizationCode(from: callbackURL, expectedState: expectedState)
         return try await exchangeAuthorizationCode(
             code: code,
             codeVerifier: codeVerifier,
@@ -349,25 +336,31 @@ enum ChatGPTOAuth {
         codeVerifier: String,
         redirectURI: String
     ) async throws -> String {
-        let components = try validateCallbackURL(callbackURL)
-
-        let queryItems = try callbackQueryItems(from: components)
-        if let error = queryItems["error"], !error.isEmpty {
-            let description = queryItems["error_description"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw ChatGPTOAuthError.oauthError(nonEmpty(description) ?? error)
-        }
-        guard queryItems["state"] == expectedState else {
-            throw ChatGPTOAuthError.stateMismatch
-        }
-        guard let code = queryItems["code"], !code.isEmpty else {
-            throw ChatGPTOAuthError.missingAuthorizationCode
-        }
-
+        let code = try authorizationCode(from: callbackURL, expectedState: expectedState)
         return try await exchangeAuthorizationCodeForAccessToken(
             code: code,
             codeVerifier: codeVerifier,
             redirectURI: redirectURI
         )
+    }
+
+    /// Returns the authorization code from a callback that belongs to this login attempt.
+    ///
+    /// `state` is checked first: nothing else in the callback, including its error text, can be
+    /// trusted until then.
+    static func authorizationCode(from callbackURL: URL, expectedState: String) throws -> String {
+        let queryItems = try callbackQueryItems(from: validateCallbackURL(callbackURL))
+        guard queryItems["state"] == expectedState else {
+            throw ChatGPTOAuthError.stateMismatch
+        }
+        if let error = queryItems["error"], !error.isEmpty {
+            let description = queryItems["error_description"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw ChatGPTOAuthError.oauthError(nonEmpty(description) ?? error)
+        }
+        guard let code = queryItems["code"], !code.isEmpty else {
+            throw ChatGPTOAuthError.missingAuthorizationCode
+        }
+        return code
     }
 
     static func validateCallbackURL(_ callbackURL: URL) throws -> URLComponents {
