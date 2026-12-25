@@ -7,6 +7,7 @@ import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import com.remora.android.util.LLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,7 +30,11 @@ data class ChatGPTOAuthTokenBundle(
     val planType: String?,
 )
 
-class ChatGPTOAuthException(message: String) : Exception(message)
+open class ChatGPTOAuthException(message: String) : Exception(message)
+
+class ChatGPTOAuthAccountMismatchException : ChatGPTOAuthException(
+    "ChatGPT returned a login for a different account. Sign in to ChatGPT again.",
+)
 
 object ChatGPTOAuth {
     const val MODE_LOGIN = "login"
@@ -136,13 +141,55 @@ object ChatGPTOAuth {
     }
 
     suspend fun loadStoredOrRefreshedTokens(context: Context): ChatGPTOAuthTokenBundle? {
-        val appContext = context.applicationContext
-        val stored = ChatGPTOAuthTokenStore(appContext).load() ?: return null
-        return runCatching {
-            refreshStoredTokens(appContext, stored.accountId)
-        }.getOrElse {
-            stored
+        val store = ChatGPTOAuthTokenStore(context.applicationContext)
+        return loadStoredOrRefreshedTokens(store::load, { exchangeRefreshToken(it) }, store::save)
+    }
+
+    internal suspend fun loadStoredOrRefreshedTokens(
+        load: () -> ChatGPTOAuthTokenBundle?,
+        exchange: suspend (refreshToken: String) -> ChatGPTOAuthTokenBundle,
+        save: (ChatGPTOAuthTokenBundle) -> Unit,
+    ): ChatGPTOAuthTokenBundle? =
+        try {
+            refreshTokens(load, exchange, save)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: ChatGPTOAuthAccountMismatchException) {
+            // Not a connection problem, so don't hide it behind the stored login.
+            throw error
+        } catch (_: Exception) {
+            load()
         }
+
+    /**
+     * Refreshes the stored login if possible, then signs in with whatever login is stored.
+     *
+     * The store is read right before each sign-in, so a sign-out or account switch during the
+     * refresh is respected.
+     */
+    internal suspend fun restoreStoredLogin(
+        load: () -> ChatGPTOAuthTokenBundle?,
+        refresh: suspend () -> Unit,
+        login: suspend (ChatGPTOAuthTokenBundle) -> Boolean,
+        retryDelayMs: Long = 2_000,
+    ): Boolean {
+        suspend fun tryRefresh(): Boolean = try {
+            refresh()
+            true
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            false
+        }
+
+        if (load() == null) return false
+        val refreshed = tryRefresh()
+        if (load()?.let { login(it) } == true) return true
+        if (!refreshed) {
+            delay(retryDelayMs)
+            tryRefresh()
+        }
+        return load()?.let { login(it) } == true
     }
 
     suspend fun requireStoredOrRefreshedTokens(
@@ -228,32 +275,64 @@ object ChatGPTOAuth {
         return token
     }
 
-    suspend fun refreshStoredTokens(
-        context: Context,
-        previousAccountId: String?,
+    suspend fun refreshStoredTokens(context: Context): ChatGPTOAuthTokenBundle {
+        val store = ChatGPTOAuthTokenStore(context.applicationContext)
+        return refreshTokens(store::load, { exchangeRefreshToken(it) }, store::save)
+    }
+
+    /**
+     * Refreshes the stored login and replaces it with the result.
+     *
+     * The result is saved only if it belongs to the same account and user, and only over the
+     * exact login that was refreshed. The user can sign out or sign in again while the request
+     * runs, and then the login that is stored now wins.
+     */
+    private suspend fun refreshTokens(
+        load: () -> ChatGPTOAuthTokenBundle?,
+        exchange: suspend (refreshToken: String) -> ChatGPTOAuthTokenBundle,
+        save: (ChatGPTOAuthTokenBundle) -> Unit,
     ): ChatGPTOAuthTokenBundle {
-        val stored = withContext(Dispatchers.IO) {
-            ChatGPTOAuthTokenStore(context).load()
-        } ?: throw ChatGPTOAuthException("No stored ChatGPT login is available to refresh.")
+        val stored = load() ?: throw ChatGPTOAuthException("No stored ChatGPT login is available to refresh.")
         val refreshToken = stored.refreshToken?.takeIf { it.isNotBlank() }
             ?: throw ChatGPTOAuthException("No ChatGPT refresh token is available.")
-        val body = listOf(
-            "grant_type=refresh_token",
-            "refresh_token=${Uri.encode(refreshToken)}",
-            "client_id=${Uri.encode(clientId)}",
-        ).joinToString("&")
-        val refreshed = exchangeToken(body)
-        if (!previousAccountId.isNullOrBlank() &&
-            refreshed.accountId != previousAccountId &&
-            stored.accountId != previousAccountId
-        ) {
-            throw ChatGPTOAuthException("ChatGPT refresh returned a different account than expected.")
+        val response = exchange(refreshToken)
+        // The server only sends a refresh token when it replaces the current one.
+        val refreshed = response.copy(refreshToken = response.refreshToken ?: refreshToken)
+        return synchronized(ChatGPTOAuthTokenStore.lock) {
+            val current = load()
+                ?: throw ChatGPTOAuthException("No stored ChatGPT login is available to refresh.")
+            when {
+                current != stored -> current
+                !belongToSameLogin(stored, refreshed) -> throw ChatGPTOAuthAccountMismatchException()
+                else -> refreshed.also(save)
+            }
         }
-        withContext(Dispatchers.IO) {
-            ChatGPTOAuthTokenStore(context).save(refreshed)
-        }
-        return refreshed
     }
+
+    /**
+     * An account ID names a workspace, which several people can share, so the user must match too
+     * when both logins name one.
+     */
+    private fun belongToSameLogin(first: ChatGPTOAuthTokenBundle, second: ChatGPTOAuthTokenBundle): Boolean {
+        if (first.accountId != second.accountId) return false
+        val firstUser = userId(first) ?: return true
+        val secondUser = userId(second) ?: return true
+        return firstUser == secondUser
+    }
+
+    private fun userId(tokens: ChatGPTOAuthTokenBundle): String? {
+        val claims = decodeJwtClaims(tokens.idToken)
+        return claims.nonBlankString("chatgpt_user_id") ?: claims.nonBlankString("user_id")
+    }
+
+    private suspend fun exchangeRefreshToken(refreshToken: String): ChatGPTOAuthTokenBundle =
+        exchangeToken(
+            listOf(
+                "grant_type=refresh_token",
+                "refresh_token=${Uri.encode(refreshToken)}",
+                "client_id=${Uri.encode(clientId)}",
+            ).joinToString("&"),
+        )
 
     private suspend fun exchangeToken(body: String): ChatGPTOAuthTokenBundle = withContext(Dispatchers.IO) {
         tokenBundleFromPayload(exchangeTokenPayloadWithRetries(body))
@@ -268,11 +347,11 @@ object ChatGPTOAuth {
         accessToken
     }
 
-    private fun tokenBundleFromPayload(payload: JSONObject): ChatGPTOAuthTokenBundle {
-        val accessToken = payload.optString("access_token").trim()
-        val idToken = payload.optString("id_token").trim()
-        val refreshToken = payload.optString("refresh_token").trim().ifEmpty { null }
-        if (accessToken.isEmpty() || idToken.isEmpty()) {
+    internal fun tokenBundleFromPayload(payload: JSONObject): ChatGPTOAuthTokenBundle {
+        val accessToken = payload.nonBlankString("access_token")
+        val idToken = payload.nonBlankString("id_token")
+        val refreshToken = payload.nonBlankString("refresh_token")
+        if (accessToken == null || idToken == null) {
             throw ChatGPTOAuthException("ChatGPT token exchange failed: missing access_token or id_token.")
         }
 
@@ -573,28 +652,27 @@ object ChatGPTOAuth {
     }
 
     private fun resolveAccountId(idClaims: JSONObject, accessClaims: JSONObject): String {
-        val candidates = listOf(
-            idClaims.optString("chatgpt_account_id"),
-            accessClaims.optString("chatgpt_account_id"),
-            idClaims.optString("organization_id"),
-            accessClaims.optString("organization_id"),
-        )
-        return candidates.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        return idClaims.nonBlankString("chatgpt_account_id")
+            ?: accessClaims.nonBlankString("chatgpt_account_id")
+            ?: idClaims.nonBlankString("organization_id")
+            ?: accessClaims.nonBlankString("organization_id")
+            ?: ""
     }
 
     private fun resolvePlanType(idClaims: JSONObject, accessClaims: JSONObject): String? {
-        val candidates = listOf(
-            accessClaims.optString("chatgpt_plan_type"),
-            idClaims.optString("chatgpt_plan_type"),
-        )
-        return candidates.firstOrNull { it.isNotBlank() }?.trim()
+        return accessClaims.nonBlankString("chatgpt_plan_type")
+            ?: idClaims.nonBlankString("chatgpt_plan_type")
     }
+
+    /** Null when missing, blank, or an explicit null, which `optString` turns into the text "null". */
+    private fun JSONObject.nonBlankString(name: String): String? =
+        if (isNull(name)) null else optString(name).trim().ifEmpty { null }
 
     private fun decodeJwtClaims(jwt: String): JSONObject {
         val parts = jwt.split(".")
         if (parts.size < 2) return JSONObject()
         return try {
-            val decoded = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            val decoded = java.util.Base64.getUrlDecoder().decode(parts[1])
             val obj = JSONObject(String(decoded, Charsets.UTF_8))
             obj.optJSONObject("https://api.openai.com/auth") ?: obj
         } catch (_: Exception) {
@@ -634,7 +712,7 @@ class ChatGPTOAuthTokenStore(context: Context) {
         }
     }
 
-    fun save(tokens: ChatGPTOAuthTokenBundle) {
+    fun save(tokens: ChatGPTOAuthTokenBundle) = synchronized(lock) {
         val payload = JSONObject().apply {
             put("accessToken", tokens.accessToken)
             put("idToken", tokens.idToken)
@@ -645,11 +723,13 @@ class ChatGPTOAuthTokenStore(context: Context) {
         prefs.edit().putString(KEY_TOKENS, payload.toString()).apply()
     }
 
-    fun clear() {
+    fun clear() = synchronized(lock) {
         prefs.edit().remove(KEY_TOKENS).apply()
     }
 
     companion object {
+        /** Held for every write, so a refresh can check the stored login and replace it in one step. */
+        internal val lock = Any()
         private const val PREFS_NAME = "remora_chatgpt_auth"
         private const val KEY_TOKENS = "tokens"
     }

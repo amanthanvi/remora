@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Remora</string>
-    <string name="widget_description">Shows active Codex turn progress</string>
+    <string name="widget_description">Shows how many Codex turns are active</string>
     <string name="widget_label">Codex Turn</string>
     <string name="widget_loading_title">Remora</string>
 </resources>
