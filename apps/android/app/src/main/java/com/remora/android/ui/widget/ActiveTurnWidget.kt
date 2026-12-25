@@ -95,5 +95,6 @@ private fun ActiveTurnContent(activeCount: Int) {
 internal fun activeTurnLabel(activeCount: Int): String = when {
     activeCount <= 0 -> "No active turns"
     activeCount == 1 -> "1 active turn"
+    activeCount > 99 -> "99+ active turns"
     else -> "$activeCount active turns"
 }

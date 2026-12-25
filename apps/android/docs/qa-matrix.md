@@ -42,8 +42,9 @@ Current automated checks:
 - `ActiveTerminalRegistryTest` and `GhosttySurfaceSnapshotTest`
   - validate remote-terminal selection and Ghostty surface behavior
 - `ActiveTurnWidgetTest`
-  - checks that the home-screen widget reports only how many turns are active; it
-    never receives prompts, models, context, or tool details
+  - checks the home-screen widget's labels for zero, one, many, and more than 99
+    active turns; the widget content takes only that count, so it receives no
+    prompts, models, context, or tool details
 - Composer, snapshot, session-derivation, and rendering tests
   - cover payload shaping, snapshot projections, session grouping, Markdown,
     slash commands, response errors, and text sizing
