@@ -24,10 +24,13 @@ final class ChatGPTOAuthLoopbackServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.remora.app.chatgpt-oauth")
 
     private var listeners: [NWListener] = []
-    private var readyListeners = 0
-    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var pendingListeners = 0
+    /// Listeners that still hold the port. Cancelling one releases it a little later.
+    private var openListeners = 0
+    private var connections: [NWConnection] = []
     private var startContinuation: CheckedContinuation<String, Error>?
     private var callbackContinuation: CheckedContinuation<URL, Error>?
+    private var stopContinuations: [CheckedContinuation<Void, Never>] = []
     private var result: Result<URL, Error>?
 
     init(
@@ -50,17 +53,15 @@ final class ChatGPTOAuthLoopbackServer: @unchecked Sendable {
     func start() async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
-                if case .failure(let error) = self.result {
-                    continuation.resume(throwing: error)
-                    return
-                }
                 self.startContinuation = continuation
+                guard self.result == nil else { return self.settleIfReleased() }
                 do {
                     self.listeners = try Self.bindAddresses.map(self.makeListener)
                 } catch {
-                    self.finish(with: .failure(error))
-                    return
+                    return self.finish(with: .failure(error))
                 }
+                self.pendingListeners = self.listeners.count
+                self.openListeners = self.listeners.count
                 self.listeners.forEach { $0.start(queue: self.queue) }
                 self.queue.asyncAfter(deadline: .now() + self.timeout) { [weak self] in
                     self?.finish(with: .failure(ChatGPTOAuthError.callbackTimedOut))
@@ -72,18 +73,26 @@ final class ChatGPTOAuthLoopbackServer: @unchecked Sendable {
     func waitForCallback() async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
-                if let result = self.result {
-                    continuation.resume(with: result)
-                } else {
-                    self.callbackContinuation = continuation
-                }
+                self.callbackContinuation = continuation
+                self.settleIfReleased()
             }
         }
     }
 
-    func stop() {
+    func cancel() {
         queue.async {
             self.finish(with: .failure(ChatGPTOAuthError.cancelled))
+        }
+    }
+
+    /// Cancels and returns once the port is free for the next attempt.
+    func stop() async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.stopContinuations.append(continuation)
+                self.finish(with: .failure(ChatGPTOAuthError.cancelled))
+                self.settleIfReleased()
+            }
         }
     }
 
@@ -103,6 +112,7 @@ final class ChatGPTOAuthLoopbackServer: @unchecked Sendable {
         let parts = requestLine.split(separator: " ", omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0] == "GET", parts[2] == "HTTP/1.1",
               parts[1].hasPrefix("\(path)?"),
+              parts[1].utf8.allSatisfy({ (0x21...0x7E).contains($0) }),
               let url = URL(string: "http://\(publicHost):\(port)\(parts[1])"),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.path == path,
@@ -135,12 +145,14 @@ final class ChatGPTOAuthLoopbackServer: @unchecked Sendable {
     private func listenerStateChanged(_ state: NWListener.State) {
         switch state {
         case .ready:
-            readyListeners += 1
-            guard readyListeners == listeners.count else { return }
+            pendingListeners -= 1
+            guard pendingListeners == 0 else { return }
             LLog.info("auth", "ChatGPT auth callback listener ready", fields: ["port": port])
             resumeStart(with: .success("http://\(publicHost):\(port)\(path)"))
+        case .waiting where pendingListeners == 0:
+            break
         case .waiting(let error), .failed(let error):
-            // Loopback is always available, so waiting means the port is taken.
+            // Loopback is always available, so waiting to start means the port is taken.
             guard result == nil else { return }
             LLog.warn(
                 "auth",
@@ -148,20 +160,27 @@ final class ChatGPTOAuthLoopbackServer: @unchecked Sendable {
                 fields: LLog.operationalFailureFields(operation: "callback_listener", error: error)
             )
             finish(with: .failure(error))
+        case .cancelled:
+            openListeners -= 1
+            settleIfReleased()
         default:
             break
         }
     }
 
     private func accept(_ connection: NWConnection) {
-        guard result == nil, connections.count < Self.maxConnections else {
+        guard result == nil else {
             connection.cancel()
             return
         }
-        connections[ObjectIdentifier(connection)] = connection
+        // Drop the oldest, so idle connections can't keep the login redirect out.
+        if connections.count >= Self.maxConnections {
+            connections.removeFirst().cancel()
+        }
+        connections.append(connection)
         connection.start(queue: queue)
         queue.asyncAfter(deadline: .now() + requestTimeout) { [weak self] in
-            self?.connections[ObjectIdentifier(connection)] = nil
+            self?.untrack(connection)
             connection.cancel()
         }
         receive(on: connection, buffer: Data())
@@ -172,7 +191,7 @@ final class ChatGPTOAuthLoopbackServer: @unchecked Sendable {
             minimumIncompleteLength: 1,
             maximumLength: Self.maxRequestBytes - buffer.count
         ) { [weak self] data, _, isComplete, error in
-            guard let self, self.connections[ObjectIdentifier(connection)] != nil else {
+            guard let self, self.connections.contains(where: { $0 === connection }) else {
                 connection.cancel()
                 return
             }
@@ -180,7 +199,7 @@ final class ChatGPTOAuthLoopbackServer: @unchecked Sendable {
             if let end = request.range(of: Self.headTerminator) {
                 self.handleRequest(head: request[..<end.lowerBound], on: connection)
             } else if isComplete || error != nil || request.count >= Self.maxRequestBytes {
-                self.connections[ObjectIdentifier(connection)] = nil
+                self.untrack(connection)
                 connection.cancel()
             } else {
                 self.receive(on: connection, buffer: request)
@@ -215,7 +234,7 @@ final class ChatGPTOAuthLoopbackServer: @unchecked Sendable {
 
     private func respond(status: String, body: String, on connection: NWConnection) {
         // No longer tracked, so finishing the attempt does not cut the response off.
-        connections[ObjectIdentifier(connection)] = nil
+        untrack(connection)
         let html = "<html><body>\(body)</body></html>"
         let response = [
             "HTTP/1.1 \(status)",
@@ -230,19 +249,31 @@ final class ChatGPTOAuthLoopbackServer: @unchecked Sendable {
         })
     }
 
-    /// Settles the attempt once and closes everything it opened.
+    private func untrack(_ connection: NWConnection) {
+        connections.removeAll { $0 === connection }
+    }
+
+    /// Decides the attempt once and closes everything it opened.
     private func finish(with result: Result<URL, Error>) {
         guard self.result == nil else { return }
         self.result = result
         listeners.forEach { $0.cancel() }
         listeners = []
-        connections.values.forEach { $0.cancel() }
-        connections = [:]
+        connections.forEach { $0.cancel() }
+        connections = []
+        settleIfReleased()
+    }
+
+    /// Reports the result once the port is free, so the caller can start the next attempt.
+    private func settleIfReleased() {
+        guard let result, openListeners == 0 else { return }
         if case .failure(let error) = result {
             resumeStart(with: .failure(error))
         }
         callbackContinuation?.resume(with: result)
         callbackContinuation = nil
+        stopContinuations.forEach { $0.resume() }
+        stopContinuations = []
     }
 
     private func resumeStart(with result: Result<String, Error>) {

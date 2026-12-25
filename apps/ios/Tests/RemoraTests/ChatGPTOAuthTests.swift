@@ -86,8 +86,8 @@ final class ChatGPTOAuthTests: XCTestCase {
         for query in [
             "code=abc",
             "code=abc&state=other",
-            "error=access_denied&error_description=Untrusted%20text",
-            "error=access_denied&error_description=Untrusted%20text&state=other"
+            "error=access_denied&error_description=Some%20text",
+            "error=access_denied&error_description=Some%20text&state=other"
         ] {
             XCTAssertThrowsError(try authorizationCode(query)) { error in
                 guard case ChatGPTOAuthError.stateMismatch = error else {

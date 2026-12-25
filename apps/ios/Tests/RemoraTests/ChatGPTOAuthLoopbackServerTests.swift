@@ -1,3 +1,4 @@
+import AuthenticationServices
 import Darwin
 import XCTest
 @testable import Remora
@@ -9,14 +10,14 @@ final class ChatGPTOAuthLoopbackServerTests: XCTestCase {
         let port = try freePort()
         let server = makeServer(port: port)
         _ = try await server.start()
-        defer { server.stop() }
+        defer { server.cancel() }
 
         XCTAssertTrue(canConnect(to: "127.0.0.1", port: port))
         XCTAssertTrue(canConnect(to: "::1", port: port))
 
-        let externalAddresses = externalIPv4Addresses()
-        try XCTSkipIf(externalAddresses.isEmpty, "No non-loopback interface to test against")
-        for address in externalAddresses {
+        let addresses = externalAddresses()
+        try XCTSkipIf(addresses.isEmpty, "No non-loopback interface to test against")
+        for address in addresses {
             XCTAssertFalse(canConnect(to: address, port: port), "Reachable through a network interface")
         }
     }
@@ -47,7 +48,7 @@ final class ChatGPTOAuthLoopbackServerTests: XCTestCase {
 
     func testIncompleteAndOversizedRequestsAreClosedWithoutEndingTheLogin() async throws {
         let port = try freePort()
-        let server = makeServer(port: port, requestTimeout: .milliseconds(200))
+        let server = makeServer(port: port, requestTimeout: .seconds(1))
         _ = try await server.start()
 
         XCTAssertEqual(try exchange("GET /auth/callback?code=abc", port: port), "")
@@ -55,9 +56,20 @@ final class ChatGPTOAuthLoopbackServerTests: XCTestCase {
             + String(repeating: "a", count: ChatGPTOAuthLoopbackServer.maxRequestBytes)
         XCTAssertEqual(try exchange(oversized + "\r\n\r\n", port: port), "")
 
-        _ = try exchange("GET /auth/callback?code=abc&state=\(state) HTTP/1.1\r\n\r\n", port: port)
-        let callbackURL = try await server.waitForCallback()
-        XCTAssertEqual(callbackURL.query, "code=abc&state=\(state)")
+        try await assertAcceptsCallback(server, port: port)
+    }
+
+    func testIdleConnectionsDoNotKeepTheCallbackOut() async throws {
+        let port = try freePort()
+        let server = makeServer(port: port)
+        _ = try await server.start()
+
+        let idle = (0..<ChatGPTOAuthLoopbackServer.maxConnections + 2).compactMap { _ in
+            connectedSocket(to: "127.0.0.1", port: port)
+        }
+        defer { idle.forEach { close($0) } }
+
+        try await assertAcceptsCallback(server, port: port)
     }
 
     func testPortCanBeReusedByTheNextAttemptButNotSharedWithIt() async throws {
@@ -67,21 +79,22 @@ final class ChatGPTOAuthLoopbackServerTests: XCTestCase {
 
         await assertThrows { _ = try await self.makeServer(port: port).start() }
 
-        _ = try exchange("GET /auth/callback?code=abc&state=\(state) HTTP/1.1\r\n\r\n", port: port)
-        _ = try await first.waitForCallback()
-        let next = makeServer(port: port)
-        _ = try await next.start()
-        next.stop()
+        try await assertAcceptsCallback(first, port: port)
+        for _ in 0..<10 {
+            let next = makeServer(port: port)
+            _ = try await next.start()
+            await next.stop()
+        }
     }
 
     func testStopAndTimeoutEndTheWait() async throws {
         let port = try freePort()
         let stopped = makeServer(port: port)
         _ = try await stopped.start()
-        stopped.stop()
+        await stopped.stop()
         await assertThrows(ChatGPTOAuthError.cancelled) { _ = try await stopped.waitForCallback() }
 
-        let timedOut = makeServer(port: port, timeout: .milliseconds(100))
+        let timedOut = makeServer(port: port, timeout: .seconds(1))
         _ = try await timedOut.start()
         await assertThrows(ChatGPTOAuthError.callbackTimedOut) { _ = try await timedOut.waitForCallback() }
     }
@@ -101,6 +114,8 @@ final class ChatGPTOAuthLoopbackServerTests: XCTestCase {
             "GET //evil.example/auth/callback?code=abc&state=\(state) HTTP/1.1",
             "GET http://evil.example\(target) HTTP/1.1",
             "GET \(target)#fragment HTTP/1.1",
+            "GET \(target)&x=\u{0} HTTP/1.1",
+            "GET \(target)&x=\n HTTP/1.1",
             "GET \(target)&state=other HTTP/1.1",
             "GET /auth/callback?code=abc&state= HTTP/1.1"
         ] {
@@ -115,7 +130,55 @@ final class ChatGPTOAuthLoopbackServerTests: XCTestCase {
         ))
     }
 
+    // MARK: - Session runner
+
+    @MainActor
+    func testNewAttemptReplacesTheActiveOneAndIgnoresItsLateCompletion() async throws {
+        let port = try freePort()
+        let browser = FakeBrowser()
+        let runner = ChatGPTOAuthSessionRunner(port: port, makeWebSession: browser.makeWebSession)
+
+        let first = Task { try await runner.authenticate(state: "first") }
+        try await browser.waitForSessions(1)
+        let second = Task { try await runner.authenticate(state: state) }
+        await assertThrows(ChatGPTOAuthError.cancelled) { _ = try await first.value }
+        XCTAssertTrue(browser.sessions[0].isCancelled)
+
+        try await browser.waitForSessions(2)
+        browser.sessions[0].complete(with: ASWebAuthenticationSessionError(.canceledLogin))
+        let response = try exchange("GET /auth/callback?code=abc&state=\(state) HTTP/1.1\r\n\r\n", port: port)
+        XCTAssertTrue(response.hasPrefix("HTTP/1.1 200 OK"), response)
+        let result = try await second.value
+        XCTAssertEqual(result.redirectURI, "http://localhost:\(port)/auth/callback")
+        XCTAssertEqual(result.callbackURL.query, "code=abc&state=\(state)")
+    }
+
+    @MainActor
+    func testClosingTheBrowserCancelsAndTheNextAttemptStartsRightAway() async throws {
+        let browser = FakeBrowser()
+        let runner = ChatGPTOAuthSessionRunner(port: try freePort(), makeWebSession: browser.makeWebSession)
+
+        for attempt in 1...5 {
+            let login = Task { try await runner.authenticate(state: state) }
+            try await browser.waitForSessions(attempt)
+            browser.sessions[attempt - 1].complete(with: ASWebAuthenticationSessionError(.canceledLogin))
+            await assertThrows(ChatGPTOAuthError.cancelled) { _ = try await login.value }
+        }
+    }
+
     // MARK: - Helpers
+
+    private func assertAcceptsCallback(
+        _ server: ChatGPTOAuthLoopbackServer,
+        port: UInt16,
+        line: UInt = #line
+    ) async throws {
+        let query = "code=abc&state=\(state)"
+        let response = try exchange("GET /auth/callback?\(query) HTTP/1.1\r\n\r\n", port: port)
+        XCTAssertTrue(response.hasPrefix("HTTP/1.1 200 OK"), response, line: line)
+        let callbackURL = try await server.waitForCallback()
+        XCTAssertEqual(callbackURL.query, query, line: line)
+    }
 
     private func makeServer(
         port: UInt16,
@@ -222,13 +285,13 @@ final class ChatGPTOAuthLoopbackServerTests: XCTestCase {
         return UInt16(bigEndian: address.sin_port)
     }
 
-    private func externalIPv4Addresses() -> [String] {
+    private func externalAddresses() -> [String] {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let head else { return [] }
         defer { freeifaddrs(head) }
         return sequence(first: head, next: { $0.pointee.ifa_next }).compactMap { interface in
             guard let address = interface.pointee.ifa_addr,
-                  address.pointee.sa_family == UInt8(AF_INET),
+                  [UInt8(AF_INET), UInt8(AF_INET6)].contains(address.pointee.sa_family),
                   interface.pointee.ifa_flags & UInt32(IFF_UP) != 0,
                   interface.pointee.ifa_flags & UInt32(IFF_LOOPBACK) == 0 else { return nil }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
@@ -237,6 +300,50 @@ final class ChatGPTOAuthLoopbackServerTests: XCTestCase {
                 &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST
             )
             return String(cString: host)
+        }
+    }
+}
+
+@MainActor
+private final class FakeBrowser {
+    @MainActor
+    final class Session: ChatGPTOAuthWebSession {
+        private let completion: @Sendable (URL?, Error?) -> Void
+        private(set) var isCancelled = false
+
+        init(completion: @escaping @Sendable (URL?, Error?) -> Void) {
+            self.completion = completion
+        }
+
+        func start() -> Bool { true }
+        func cancel() { isCancelled = true }
+        func complete(with error: Error) { completion(nil, error) }
+    }
+
+    private(set) var sessions: [Session] = []
+
+    func makeWebSession(
+        authorizeURL: URL,
+        isEphemeral: Bool,
+        completion: @escaping @Sendable (URL?, Error?) -> Void
+    ) -> ChatGPTOAuthWebSession {
+        let session = Session(completion: completion)
+        sessions.append(session)
+        return session
+    }
+
+    func waitForSessions(_ count: Int) async throws {
+        for _ in 0..<500 where sessions.count < count {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(sessions.count, count)
+    }
+}
+
+private extension ChatGPTOAuthSessionRunner {
+    func authenticate(state: String) async throws -> ChatGPTOAuthSessionResult {
+        try await authenticate(state: state, timeout: .seconds(30)) { redirectURI in
+            try XCTUnwrap(URL(string: "https://login.example/?redirect_uri=\(redirectURI)"))
         }
     }
 }
