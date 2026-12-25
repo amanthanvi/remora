@@ -41,6 +41,9 @@ Current automated checks:
   - validates the loopback callback response and OAuth error paths
 - `ActiveTerminalRegistryTest` and `GhosttySurfaceSnapshotTest`
   - validate remote-terminal selection and Ghostty surface behavior
+- `ActiveTurnWidgetTest`
+  - checks that the home-screen widget reports only how many turns are active; it
+    never receives prompts, models, context, or tool details
 - Composer, snapshot, session-derivation, and rendering tests
   - cover payload shaping, snapshot projections, session grouping, Markdown,
     slash commands, response errors, and text sizing
