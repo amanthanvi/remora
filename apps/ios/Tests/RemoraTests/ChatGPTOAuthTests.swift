@@ -76,6 +76,39 @@ final class ChatGPTOAuthTests: XCTestCase {
         }
     }
 
+    func testAuthorizationCodeChecksStateBeforeAnythingElse() throws {
+        func authorizationCode(_ query: String) throws -> String {
+            let url = try XCTUnwrap(URL(string: "http://localhost:1455/auth/callback?\(query)"))
+            return try ChatGPTOAuth.authorizationCode(from: url, expectedState: "expected")
+        }
+
+        XCTAssertEqual(try authorizationCode("code=abc&state=expected"), "abc")
+        for query in [
+            "code=abc",
+            "code=abc&state=other",
+            "error=access_denied&error_description=Some%20text",
+            "error=access_denied&error_description=Some%20text&state=other"
+        ] {
+            XCTAssertThrowsError(try authorizationCode(query)) { error in
+                guard case ChatGPTOAuthError.stateMismatch = error else {
+                    return XCTFail("\(query): expected stateMismatch, got \(error)")
+                }
+            }
+        }
+        XCTAssertThrowsError(
+            try authorizationCode("error=access_denied&error_description=Denied&state=expected")
+        ) { error in
+            guard case ChatGPTOAuthError.oauthError("Denied") = error else {
+                return XCTFail("Expected oauthError, got \(error)")
+            }
+        }
+        XCTAssertThrowsError(try authorizationCode("state=expected")) { error in
+            guard case ChatGPTOAuthError.missingAuthorizationCode = error else {
+                return XCTFail("Expected missingAuthorizationCode, got \(error)")
+            }
+        }
+    }
+
     func testTransientKeychainAvailabilityDetectionMatchesRelevantStatuses() {
         XCTAssertTrue(ChatGPTOAuthError.keychain(errSecInteractionNotAllowed).isTransientKeychainAvailabilityFailure)
         XCTAssertTrue(ChatGPTOAuthError.keychain(errSecNotAvailable).isTransientKeychainAvailabilityFailure)

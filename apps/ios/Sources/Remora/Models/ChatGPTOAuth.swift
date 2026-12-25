@@ -1,7 +1,6 @@
 import AuthenticationServices
 import CryptoKit
 import Foundation
-import Network
 import Security
 import UIKit
 
@@ -147,13 +146,14 @@ enum ChatGPTOAuth {
     static let callbackPublicHost = "localhost"
     static let callbackPort: UInt16 = 1455
     static let callbackPath = "/auth/callback"
-    static let callbackTimeout: Duration = .seconds(600)
+    static let callbackTimeout: DispatchTimeInterval = .seconds(600)
 
     static func login() async throws -> ChatGPTOAuthTokenBundle {
         let state = UUID().uuidString
         let codeVerifier = generatePKCECodeVerifier()
         let codeChallenge = generatePKCECodeChallenge(codeVerifier)
         let authSession = try await ChatGPTOAuthSessionRunner.shared.authenticate(
+            state: state,
             timeout: callbackTimeout
         ) { redirectURI in
             try buildAuthorizeURL(
@@ -178,6 +178,7 @@ enum ChatGPTOAuth {
         let codeChallenge = generatePKCECodeChallenge(codeVerifier)
         LLog.info("slingshot", "remote-control step-up auth starting")
         let authSession = try await ChatGPTOAuthSessionRunner.shared.authenticate(
+            state: state,
             timeout: callbackTimeout,
             label: "remote-control-step-up",
             prefersEphemeralWebBrowserSession: false
@@ -353,20 +354,7 @@ enum ChatGPTOAuth {
         codeVerifier: String,
         redirectURI: String
     ) async throws -> ChatGPTOAuthTokenBundle {
-        let components = try validateCallbackURL(callbackURL)
-
-        let queryItems = try callbackQueryItems(from: components)
-        if let error = queryItems["error"], !error.isEmpty {
-            let description = queryItems["error_description"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw ChatGPTOAuthError.oauthError(nonEmpty(description) ?? error)
-        }
-        guard queryItems["state"] == expectedState else {
-            throw ChatGPTOAuthError.stateMismatch
-        }
-        guard let code = queryItems["code"], !code.isEmpty else {
-            throw ChatGPTOAuthError.missingAuthorizationCode
-        }
-
+        let code = try authorizationCode(from: callbackURL, expectedState: expectedState)
         return try await exchangeAuthorizationCode(
             code: code,
             codeVerifier: codeVerifier,
@@ -380,25 +368,30 @@ enum ChatGPTOAuth {
         codeVerifier: String,
         redirectURI: String
     ) async throws -> String {
-        let components = try validateCallbackURL(callbackURL)
-
-        let queryItems = try callbackQueryItems(from: components)
-        if let error = queryItems["error"], !error.isEmpty {
-            let description = queryItems["error_description"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw ChatGPTOAuthError.oauthError(nonEmpty(description) ?? error)
-        }
-        guard queryItems["state"] == expectedState else {
-            throw ChatGPTOAuthError.stateMismatch
-        }
-        guard let code = queryItems["code"], !code.isEmpty else {
-            throw ChatGPTOAuthError.missingAuthorizationCode
-        }
-
+        let code = try authorizationCode(from: callbackURL, expectedState: expectedState)
         return try await exchangeAuthorizationCodeForAccessToken(
             code: code,
             codeVerifier: codeVerifier,
             redirectURI: redirectURI
         )
+    }
+
+    /// Returns the authorization code from a callback that belongs to this login attempt.
+    ///
+    /// `state` is checked first, because it shows that the callback belongs to this attempt.
+    static func authorizationCode(from callbackURL: URL, expectedState: String) throws -> String {
+        let queryItems = try callbackQueryItems(from: validateCallbackURL(callbackURL))
+        guard queryItems["state"] == expectedState else {
+            throw ChatGPTOAuthError.stateMismatch
+        }
+        if let error = queryItems["error"], !error.isEmpty {
+            let description = queryItems["error_description"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw ChatGPTOAuthError.oauthError(nonEmpty(description) ?? error)
+        }
+        guard let code = queryItems["code"], !code.isEmpty else {
+            throw ChatGPTOAuthError.missingAuthorizationCode
+        }
+        return code
     }
 
     static func validateCallbackURL(_ callbackURL: URL) throws -> URLComponents {
@@ -767,40 +760,103 @@ enum ChatGPTOAuth {
     }
 }
 
+/// The part of `ASWebAuthenticationSession` that a login attempt needs.
 @MainActor
-private final class ChatGPTOAuthSessionRunner: NSObject, ASWebAuthenticationPresentationContextProviding {
-    static let shared = ChatGPTOAuthSessionRunner()
+protocol ChatGPTOAuthWebSession: AnyObject {
+    func start() -> Bool
+    func cancel()
+}
 
-    private var activeSession: ASWebAuthenticationSession?
-    private var activeCallbackServer: ChatGPTOAuthLoopbackServer?
-    private var callbackTask: Task<Void, Never>?
-    private var continuation: CheckedContinuation<ChatGPTOAuthSessionResult, Error>?
-    private var didResolve = false
+extension ASWebAuthenticationSession: ChatGPTOAuthWebSession {}
+
+/// Runs one browser login at a time. Starting another one cancels the one in progress.
+@MainActor
+final class ChatGPTOAuthSessionRunner {
+    typealias MakeWebSession = @MainActor (
+        _ authorizeURL: URL,
+        _ isEphemeral: Bool,
+        _ completion: @escaping @Sendable (URL?, Error?) -> Void
+    ) -> ChatGPTOAuthWebSession
+
+    static let shared = ChatGPTOAuthSessionRunner(
+        port: ChatGPTOAuth.callbackPort,
+        makeWebSession: ChatGPTOAuthPresentationContext.shared.makeWebSession
+    )
+
+    /// Callbacks can arrive after an attempt ended, so each one names the attempt it belongs to.
+    @MainActor
+    private final class Attempt {
+        let label: String
+        let redirectURI: String
+        let server: ChatGPTOAuthLoopbackServer
+        let continuation: CheckedContinuation<ChatGPTOAuthSessionResult, Error>
+        var webSession: ChatGPTOAuthWebSession?
+        var callbackTask: Task<Void, Never>?
+
+        init(
+            label: String,
+            redirectURI: String,
+            server: ChatGPTOAuthLoopbackServer,
+            continuation: CheckedContinuation<ChatGPTOAuthSessionResult, Error>
+        ) {
+            self.label = label
+            self.redirectURI = redirectURI
+            self.server = server
+            self.continuation = continuation
+        }
+    }
+
+    private let port: UInt16
+    private let makeWebSession: MakeWebSession
+    private var activeAttempt: Attempt?
+    private var latestServer: ChatGPTOAuthLoopbackServer?
+    private var portRelease: Task<Void, Never>?
+
+    init(port: UInt16, makeWebSession: @escaping MakeWebSession) {
+        self.port = port
+        self.makeWebSession = makeWebSession
+    }
 
     func authenticate(
-        timeout: Duration,
+        state: String,
+        timeout: DispatchTimeInterval,
         label: String = "login",
         prefersEphemeralWebBrowserSession: Bool = true,
         buildAuthorizeURL: @escaping (String) throws -> URL
     ) async throws -> ChatGPTOAuthSessionResult {
-        try await cancelActiveAttempt()
-
-        let callbackServer = try ChatGPTOAuthLoopbackServer(
-            bindHost: ChatGPTOAuth.callbackBindHost,
+        cancelActiveAttempt()
+        let previousServer = latestServer
+        let server = ChatGPTOAuthLoopbackServer(
             publicHost: ChatGPTOAuth.callbackPublicHost,
-            port: ChatGPTOAuth.callbackPort,
+            port: port,
             path: ChatGPTOAuth.callbackPath,
+            expectedState: state,
             timeout: timeout
         )
+        latestServer = server
+        // Every attempt uses the same port, so wait until all earlier ones have released it.
+        let earlierRelease = portRelease
+        let release = Task {
+            await earlierRelease?.value
+            await previousServer?.stop()
+        }
+        portRelease = release
+        await release.value
+
         LLog.info("auth", "ChatGPT auth callback listener starting", fields: [
             "label": label,
-            "bindHost": ChatGPTOAuth.callbackBindHost,
             "publicHost": ChatGPTOAuth.callbackPublicHost,
-            "port": ChatGPTOAuth.callbackPort,
+            "port": port,
             "path": ChatGPTOAuth.callbackPath
         ])
-        let redirectURI = try await callbackServer.start()
-        let authorizeURL = try buildAuthorizeURL(redirectURI)
+        let redirectURI = try await server.start()
+        let authorizeURL: URL
+        do {
+            authorizeURL = try buildAuthorizeURL(redirectURI)
+        } catch {
+            server.cancel()
+            throw error
+        }
         LLog.info("auth", "ChatGPT auth session prepared", fields: [
             "label": label,
             "redirectURI": redirectURI,
@@ -809,42 +865,38 @@ private final class ChatGPTOAuthSessionRunner: NSObject, ASWebAuthenticationPres
         ])
 
         return try await withCheckedThrowingContinuation { continuation in
-            self.continuation = continuation
-            self.didResolve = false
-            self.activeCallbackServer = callbackServer
-            self.activeRedirectURI = redirectURI
-            self.activeLabel = label
-            self.callbackTask = Task { [weak self] in
+            // A newer attempt may have started while this one waited for its listener.
+            guard latestServer === server else {
+                server.cancel()
+                continuation.resume(throwing: ChatGPTOAuthError.cancelled)
+                return
+            }
+            let attempt = Attempt(
+                label: label,
+                redirectURI: redirectURI,
+                server: server,
+                continuation: continuation
+            )
+            activeAttempt = attempt
+            attempt.callbackTask = Task { [weak self] in
                 do {
-                    let callbackURL = try await callbackServer.waitForCallback()
-                    await MainActor.run {
-                        self?.finishSuccess(
-                            callbackURL: callbackURL,
-                            redirectURI: redirectURI
-                        )
-                    }
+                    let callbackURL = try await server.waitForCallback()
+                    self?.finish(attempt, with: .success(callbackURL))
                 } catch {
-                    await MainActor.run {
-                        self?.finishFailure(error)
-                    }
+                    self?.finish(attempt, with: .failure(error))
                 }
             }
-
-            let session = ASWebAuthenticationSession(
-                url: authorizeURL,
-                callbackURLScheme: nil
+            let webSession = makeWebSession(
+                authorizeURL,
+                prefersEphemeralWebBrowserSession
             ) { [weak self] callbackURL, error in
                 Task { @MainActor in
-                    self?.handleSessionCompletion(callbackURL: callbackURL, error: error)
+                    self?.webSessionCompleted(attempt, callbackURL: callbackURL, error: error)
                 }
             }
-            // Start from a clean web auth session to avoid stale provider state
-            // carrying over after failed attempts and tripping invalid_state.
-            session.prefersEphemeralWebBrowserSession = prefersEphemeralWebBrowserSession
-            session.presentationContextProvider = self
-            activeSession = session
-            guard session.start() else {
-                finishFailure(ChatGPTOAuthError.unableToStartSession)
+            attempt.webSession = webSession
+            guard webSession.start() else {
+                finish(attempt, with: .failure(ChatGPTOAuthError.unableToStartSession))
                 return
             }
             LLog.info("auth", "ChatGPT auth session started", fields: [
@@ -854,89 +906,68 @@ private final class ChatGPTOAuthSessionRunner: NSObject, ASWebAuthenticationPres
         }
     }
 
-    private var activeRedirectURI: String?
-    private var activeLabel: String?
-
-    private func handleSessionCompletion(callbackURL: URL?, error: Error?) {
-        let label = activeLabel ?? "unknown"
+    private func webSessionCompleted(_ attempt: Attempt, callbackURL: URL?, error: Error?) {
+        guard attempt === activeAttempt else { return }
         if let callbackURL {
             LLog.info("auth", "ChatGPT auth session returned callback URL", fields: [
-                "label": label,
+                "label": attempt.label,
                 "scheme": callbackURL.scheme ?? "",
                 "host": callbackURL.host ?? "",
                 "path": callbackURL.path
             ])
-            finishSuccess(
-                callbackURL: callbackURL,
-                redirectURI: activeRedirectURI ?? "http://\(ChatGPTOAuth.callbackPublicHost):\(ChatGPTOAuth.callbackPort)\(ChatGPTOAuth.callbackPath)"
-            )
+            finish(attempt, with: .success(callbackURL))
             return
         }
-
-        activeSession = nil
-        guard !didResolve else { return }
-
-        if let authError = error as? ASWebAuthenticationSessionError,
-           authError.code == .canceledLogin {
-            LLog.warn("auth", "ChatGPT auth session cancelled", fields: [
-                "label": label
-            ])
-            finishFailure(ChatGPTOAuthError.cancelled)
+        guard let error, (error as? ASWebAuthenticationSessionError)?.code != .canceledLogin else {
+            LLog.warn("auth", "ChatGPT auth session cancelled", fields: ["label": attempt.label])
+            finish(attempt, with: .failure(ChatGPTOAuthError.cancelled))
             return
         }
-        if let error {
-            LLog.warn(
-                "auth",
-                "ChatGPT auth session failed",
-                fields: LLog.operationalFailureFields(operation: "web_auth_session", error: error)
-            )
-            finishFailure(error)
-            return
-        }
-        LLog.warn("auth", "ChatGPT auth session completed without callback", fields: [
-            "label": label
-        ])
-        finishFailure(ChatGPTOAuthError.cancelled)
-    }
-
-    private func finishSuccess(callbackURL: URL, redirectURI: String) {
-        guard !didResolve else { return }
-        didResolve = true
-        let continuation = self.continuation
-        resetActiveState(cancelSession: true)
-        continuation?.resume(
-            returning: ChatGPTOAuthSessionResult(
-                callbackURL: callbackURL,
-                redirectURI: redirectURI
-            )
+        LLog.warn(
+            "auth",
+            "ChatGPT auth session failed",
+            fields: LLog.operationalFailureFields(operation: "web_auth_session", error: error)
         )
+        finish(attempt, with: .failure(error))
     }
 
-    private func finishFailure(_ error: Error) {
-        guard !didResolve else { return }
-        didResolve = true
-        let continuation = self.continuation
-        resetActiveState(cancelSession: true)
-        continuation?.resume(throwing: error)
+    private func cancelActiveAttempt() {
+        guard let activeAttempt else { return }
+        finish(activeAttempt, with: .failure(ChatGPTOAuthError.cancelled))
     }
 
-    private func cancelActiveAttempt() async throws {
-        guard continuation != nil || activeSession != nil || activeCallbackServer != nil else { return }
-        finishFailure(ChatGPTOAuthError.cancelled)
+    private func finish(_ attempt: Attempt, with result: Result<URL, Error>) {
+        guard attempt === activeAttempt else { return }
+        activeAttempt = nil
+        attempt.callbackTask?.cancel()
+        attempt.webSession?.cancel()
+        attempt.webSession = nil
+        attempt.server.cancel()
+        attempt.continuation.resume(with: result.map { callbackURL in
+            ChatGPTOAuthSessionResult(callbackURL: callbackURL, redirectURI: attempt.redirectURI)
+        })
     }
+}
 
-    private func resetActiveState(cancelSession: Bool) {
-        if cancelSession {
-            activeSession?.cancel()
-        }
-        activeSession = nil
-        callbackTask?.cancel()
-        callbackTask = nil
-        activeCallbackServer?.stop()
-        activeCallbackServer = nil
-        continuation = nil
-        activeRedirectURI = nil
-        activeLabel = nil
+@MainActor
+private final class ChatGPTOAuthPresentationContext: NSObject, ASWebAuthenticationPresentationContextProviding {
+    static let shared = ChatGPTOAuthPresentationContext()
+
+    func makeWebSession(
+        authorizeURL: URL,
+        isEphemeral: Bool,
+        completion: @escaping @Sendable (URL?, Error?) -> Void
+    ) -> ChatGPTOAuthWebSession {
+        let session = ASWebAuthenticationSession(
+            url: authorizeURL,
+            callbackURLScheme: nil,
+            completionHandler: completion
+        )
+        // Start from a clean web auth session to avoid stale provider state
+        // carrying over after failed attempts and tripping invalid_state.
+        session.prefersEphemeralWebBrowserSession = isEphemeral
+        session.presentationContextProvider = self
+        return session
     }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
@@ -948,270 +979,9 @@ private final class ChatGPTOAuthSessionRunner: NSObject, ASWebAuthenticationPres
         }
         return ASPresentationAnchor()
     }
-
 }
 
-private struct ChatGPTOAuthSessionResult {
+struct ChatGPTOAuthSessionResult {
     let callbackURL: URL
     let redirectURI: String
-}
-
-private final class ChatGPTOAuthLoopbackServer: @unchecked Sendable {
-    private let bindHost: String
-    private let publicHost: String
-    private let port: UInt16
-    private let path: String
-    private let timeout: Duration
-    private let queue = DispatchQueue(label: "com.remora.app.chatgpt-oauth")
-    private let stateLock = NSLock()
-
-    private var listener: NWListener?
-    private var startContinuation: CheckedContinuation<String, Error>?
-    private var callbackContinuation: CheckedContinuation<URL, Error>?
-    private var pendingCallbackResult: Result<URL, Error>?
-    private var timeoutTask: Task<Void, Never>?
-    private var didDeliverCallback = false
-
-    init(bindHost: String, publicHost: String, port: UInt16, path: String, timeout: Duration) throws {
-        self.bindHost = bindHost
-        self.publicHost = publicHost
-        self.port = port
-        self.path = path
-        self.timeout = timeout
-    }
-
-    func start() async throws -> String {
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            throw ChatGPTOAuthError.invalidCallbackURL
-        }
-        let listener = try NWListener(using: .tcp, on: nwPort)
-        self.listener = listener
-        listener.newConnectionHandler = { [weak self] connection in
-            self?.handle(connection)
-        }
-
-        return try await withCheckedThrowingContinuation { continuation in
-            self.startContinuation = continuation
-            listener.stateUpdateHandler = { [weak self] (state: NWListener.State) in
-                guard let self else { return }
-                switch state {
-                case .ready:
-                    LLog.info("auth", "ChatGPT auth callback listener ready", fields: [
-                        "bindHost": self.bindHost,
-                        "publicHost": self.publicHost,
-                        "port": self.port,
-                        "path": self.path
-                    ])
-                    self.timeoutTask = Task { [weak self] in
-                        do {
-                            try await Task.sleep(for: self?.timeout ?? .seconds(0))
-                        } catch {
-                            return
-                        }
-                        guard !Task.isCancelled else { return }
-                        LLog.warn("auth", "ChatGPT auth callback listener timed out", fields: [
-                            "port": self?.port ?? 0
-                        ])
-                        self?.resumeCallback(with: .failure(ChatGPTOAuthError.callbackTimedOut))
-                    }
-                    self.resumeStart(
-                        with: .success("http://\(self.publicHost):\(self.port)\(self.path)")
-                    )
-                case .failed(let error):
-                    LLog.warn(
-                        "auth",
-                        "ChatGPT auth callback listener failed",
-                        fields: LLog.operationalFailureFields(
-                            operation: "callback_listener",
-                            error: error
-                        )
-                    )
-                    self.resumeStart(with: .failure(error))
-                    self.resumeCallback(with: .failure(error))
-                default:
-                    break
-                }
-            }
-            listener.start(queue: queue)
-        }
-    }
-
-    func waitForCallback() async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
-            let pendingResult: Result<URL, Error>? = withStateLock {
-                if let pendingCallbackResult {
-                    self.pendingCallbackResult = nil
-                    self.didDeliverCallback = true
-                    return pendingCallbackResult
-                }
-                callbackContinuation = continuation
-                return nil
-            }
-
-            guard let pendingResult else { return }
-            switch pendingResult {
-            case .success(let callbackURL):
-                continuation.resume(returning: callbackURL)
-            case .failure(let error):
-                continuation.resume(throwing: error)
-            }
-        }
-    }
-
-    func stop() {
-        let state = withStateLock { () -> (Task<Void, Never>?, NWListener?) in
-            let state = (timeoutTask, listener)
-            timeoutTask = nil
-            listener = nil
-            startContinuation = nil
-            callbackContinuation = nil
-            pendingCallbackResult = nil
-            didDeliverCallback = true
-            return state
-        }
-        state.0?.cancel()
-        state.1?.cancel()
-    }
-
-    private func handle(_ connection: NWConnection) {
-        LLog.info("auth", "ChatGPT auth callback connection accepted")
-        connection.start(queue: queue)
-        receiveRequest(on: connection, buffer: Data())
-    }
-
-    private func receiveRequest(on connection: NWConnection, buffer: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, isComplete, error in
-            guard let self else {
-                connection.cancel()
-                return
-            }
-            if let error {
-                self.resumeCallback(with: .failure(error))
-                connection.cancel()
-                return
-            }
-
-            var nextBuffer = buffer
-            if let data {
-                nextBuffer.append(data)
-            }
-
-            let hasHeaders = nextBuffer.range(of: Data("\r\n\r\n".utf8)) != nil
-            if hasHeaders || isComplete {
-                self.processRequestData(nextBuffer, on: connection)
-                return
-            }
-
-            self.receiveRequest(on: connection, buffer: nextBuffer)
-        }
-    }
-
-    private func processRequestData(_ data: Data, on connection: NWConnection) {
-        let requestText = String(decoding: data, as: UTF8.self)
-        let requestLine = requestText.components(separatedBy: "\r\n").first ?? ""
-        let requestParts = requestLine.split(separator: " ", omittingEmptySubsequences: true)
-        let requestMethod = requestParts.first.map(String.init) ?? ""
-        let pathWithQuery = requestParts.dropFirst().first.map(String.init) ?? ""
-        let requestPath = URLComponents(string: pathWithQuery)?.path ?? ""
-        LLog.info("auth", "ChatGPT auth callback request received", fields: [
-            "method": requestMethod,
-            "path": requestPath
-        ])
-
-        guard !pathWithQuery.isEmpty,
-              let callbackURL = URL(string: "http://\(publicHost):\(port)\(pathWithQuery)"),
-              let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
-              components.path == path else {
-            LLog.warn("auth", "ChatGPT auth callback rejected", fields: [
-                "method": requestMethod,
-                "path": requestPath
-            ])
-            sendResponse(
-                statusLine: "HTTP/1.1 404 Not Found",
-                body: "<html><body><h3>Not found</h3></body></html>",
-                on: connection
-            )
-            return
-        }
-
-        sendResponse(
-            statusLine: "HTTP/1.1 200 OK",
-            body: "<html><body><h3>Login complete</h3><p>You can return to Remora.</p></body></html>",
-            on: connection
-        )
-        LLog.info("auth", "ChatGPT auth callback accepted", fields: [
-            "path": path,
-            "hasCode": URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?
-                .queryItems?
-                .contains(where: { $0.name == "code" }) ?? false,
-            "hasError": URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?
-                .queryItems?
-                .contains(where: { $0.name == "error" }) ?? false
-        ])
-        resumeCallback(with: .success(callbackURL))
-    }
-
-    private func sendResponse(statusLine: String, body: String, on connection: NWConnection) {
-        let bodyData = Data(body.utf8)
-        let header = [
-            statusLine,
-            "Content-Type: text/html; charset=UTF-8",
-            "Connection: close",
-            "Content-Length: \(bodyData.count)",
-            "",
-            ""
-        ].joined(separator: "\r\n")
-        var response = Data(header.utf8)
-        response.append(bodyData)
-        connection.send(content: response, completion: .contentProcessed { _ in
-            connection.cancel()
-        })
-    }
-
-    private func resumeStart(with result: Result<String, Error>) {
-        let continuation = withStateLock {
-            let continuation = startContinuation
-            startContinuation = nil
-            return continuation
-        }
-        guard let continuation else { return }
-        switch result {
-        case .success(let redirectURI):
-            continuation.resume(returning: redirectURI)
-        case .failure(let error):
-            continuation.resume(throwing: error)
-        }
-    }
-
-    private func resumeCallback(with result: Result<URL, Error>) {
-        let state = withStateLock { () -> (CheckedContinuation<URL, Error>?, Task<Void, Never>?, NWListener?) in
-            guard !didDeliverCallback else { return (nil, nil, nil) }
-            didDeliverCallback = true
-            let continuation = callbackContinuation
-            callbackContinuation = nil
-            if continuation == nil {
-                pendingCallbackResult = result
-            }
-            let timeoutTask = self.timeoutTask
-            self.timeoutTask = nil
-            let listener = self.listener
-            self.listener = nil
-            return (continuation, timeoutTask, listener)
-        }
-        state.1?.cancel()
-        state.2?.cancel()
-        guard let continuation = state.0 else { return }
-        switch result {
-        case .success(let callbackURL):
-            continuation.resume(returning: callbackURL)
-        case .failure(let error):
-            continuation.resume(throwing: error)
-        }
-    }
-
-    private func withStateLock<T>(_ body: () -> T) -> T {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return body()
-    }
 }
