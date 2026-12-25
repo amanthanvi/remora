@@ -149,7 +149,7 @@ final class ChatGPTOAuthLoopbackServer: @unchecked Sendable {
             guard pendingListeners == 0 else { return }
             LLog.info("auth", "ChatGPT auth callback listener ready", fields: ["port": port])
             resumeStart(with: .success("http://\(publicHost):\(port)\(path)"))
-        case .waiting where pendingListeners == 0:
+        case .waiting where pendingListeners <= 0:
             break
         case .waiting(let error), .failed(let error):
             // Loopback is always available, so waiting to start means the port is taken.

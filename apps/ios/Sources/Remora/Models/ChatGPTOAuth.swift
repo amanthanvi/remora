@@ -778,6 +778,7 @@ final class ChatGPTOAuthSessionRunner {
     private let makeWebSession: MakeWebSession
     private var activeAttempt: Attempt?
     private var latestServer: ChatGPTOAuthLoopbackServer?
+    private var portRelease: Task<Void, Never>?
 
     init(port: UInt16, makeWebSession: @escaping MakeWebSession) {
         self.port = port
@@ -801,8 +802,14 @@ final class ChatGPTOAuthSessionRunner {
             timeout: timeout
         )
         latestServer = server
-        // Every attempt uses the same port.
-        await previousServer?.stop()
+        // Every attempt uses the same port, so wait until all earlier ones have released it.
+        let earlierRelease = portRelease
+        let release = Task {
+            await earlierRelease?.value
+            await previousServer?.stop()
+        }
+        portRelease = release
+        await release.value
 
         LLog.info("auth", "ChatGPT auth callback listener starting", fields: [
             "label": label,
@@ -902,6 +909,7 @@ final class ChatGPTOAuthSessionRunner {
         activeAttempt = nil
         attempt.callbackTask?.cancel()
         attempt.webSession?.cancel()
+        attempt.webSession = nil
         attempt.server.cancel()
         attempt.continuation.resume(with: result.map { callbackURL in
             ChatGPTOAuthSessionResult(callbackURL: callbackURL, redirectURI: attempt.redirectURI)

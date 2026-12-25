@@ -154,6 +154,27 @@ final class ChatGPTOAuthLoopbackServerTests: XCTestCase {
     }
 
     @MainActor
+    func testLatestOfSeveralSimultaneousAttemptsWins() async throws {
+        let port = try freePort()
+        let browser = FakeBrowser()
+        let runner = ChatGPTOAuthSessionRunner(port: port, makeWebSession: browser.makeWebSession)
+
+        for round in 1...10 {
+            let active = Task { try await runner.authenticate(state: "active") }
+            try await browser.waitForSessions(round * 2 - 1)
+            let replaced = Task { try await runner.authenticate(state: "replaced") }
+            let latest = Task { try await runner.authenticate(state: state) }
+            await assertThrows(ChatGPTOAuthError.cancelled) { _ = try await active.value }
+            await assertThrows(ChatGPTOAuthError.cancelled) { _ = try await replaced.value }
+
+            try await browser.waitForSessions(round * 2)
+            _ = try exchange("GET /auth/callback?code=abc&state=\(state) HTTP/1.1\r\n\r\n", port: port)
+            let result = try await latest.value
+            XCTAssertEqual(result.callbackURL.query, "code=abc&state=\(state)")
+        }
+    }
+
+    @MainActor
     func testClosingTheBrowserCancelsAndTheNextAttemptStartsRightAway() async throws {
         let browser = FakeBrowser()
         let runner = ChatGPTOAuthSessionRunner(port: try freePort(), makeWebSession: browser.makeWebSession)
