@@ -139,6 +139,109 @@ final class ChatGPTOAuthTests: XCTestCase {
         XCTAssertEqual(bundle.planType, "plus")
     }
 
+    func testRefreshReplacesTheStoredLogin() async throws {
+        let original = login(account: "acct_a", user: "user_1", refreshToken: "refresh_old")
+        let refreshed = login(account: "acct_a", user: "user_1", refreshToken: "refresh_new")
+        var stored: ChatGPTOAuthTokenBundle? = original
+
+        let result = try await ChatGPTOAuth.loadStoredOrRefreshedTokens(
+            load: { stored },
+            exchange: { refreshToken in
+                XCTAssertEqual(refreshToken, "refresh_old")
+                return refreshed
+            },
+            save: { stored = $0 }
+        )
+
+        XCTAssertEqual(result, refreshed)
+        XCTAssertEqual(stored, refreshed)
+    }
+
+    func testRefreshForAnotherAccountOrUserIsReportedAndNotSaved() async {
+        let original = login(account: "acct_a", user: "user_1", refreshToken: "refresh_old")
+        for response in [
+            login(account: "acct_b", user: "user_1", refreshToken: "refresh_new"),
+            login(account: "acct_a", user: "user_2", refreshToken: "refresh_new")
+        ] {
+            var stored: ChatGPTOAuthTokenBundle? = original
+            do {
+                _ = try await ChatGPTOAuth.loadStoredOrRefreshedTokens(
+                    load: { stored },
+                    exchange: { _ in response },
+                    save: { stored = $0 }
+                )
+                XCTFail("Expected refreshAccountMismatch")
+            } catch {
+                guard case ChatGPTOAuthError.refreshAccountMismatch = error else {
+                    return XCTFail("Expected refreshAccountMismatch, got \(error)")
+                }
+            }
+            XCTAssertEqual(stored, original)
+        }
+    }
+
+    func testLoginStoredDuringTheRefreshWins() async throws {
+        let original = login(account: "acct_a", user: "user_1", refreshToken: "refresh_old")
+        for newer in [
+            login(account: "acct_b", user: "user_2", refreshToken: "refresh_b"),
+            login(account: "acct_a", user: "user_2", refreshToken: "refresh_other_user"),
+            login(account: "acct_a", user: "user_1", refreshToken: "refresh_newer")
+        ] {
+            var stored: ChatGPTOAuthTokenBundle? = original
+            let result = try await ChatGPTOAuth.loadStoredOrRefreshedTokens(
+                load: { stored },
+                exchange: { _ in
+                    stored = newer
+                    return self.login(account: "acct_a", user: "user_1", refreshToken: "refresh_new")
+                },
+                save: { stored = $0 }
+            )
+            XCTAssertEqual(result, newer)
+            XCTAssertEqual(stored, newer)
+        }
+    }
+
+    func testSignOutDuringTheRefreshIsNotUndone() async {
+        let original = login(account: "acct_a", user: "user_1", refreshToken: "refresh_old")
+        var stored: ChatGPTOAuthTokenBundle? = original
+        do {
+            _ = try await ChatGPTOAuth.loadStoredOrRefreshedTokens(
+                load: { stored },
+                exchange: { _ in
+                    stored = nil
+                    return original
+                },
+                save: { stored = $0 }
+            )
+            XCTFail("Expected missingStoredTokens")
+        } catch {
+            guard case ChatGPTOAuthError.missingStoredTokens = error else {
+                return XCTFail("Expected missingStoredTokens, got \(error)")
+            }
+        }
+        XCTAssertNil(stored)
+    }
+
+    func testFailedRefreshFallsBackToTheStoredLogin() async throws {
+        let original = login(account: "acct_a", user: "user_1", refreshToken: "refresh_old")
+        let result = try await ChatGPTOAuth.loadStoredOrRefreshedTokens(
+            load: { original },
+            exchange: { _ in throw URLError(.notConnectedToInternet) },
+            save: { _ in XCTFail("Nothing to save") }
+        )
+        XCTAssertEqual(result, original)
+    }
+
+    private func login(account: String, user: String, refreshToken: String) -> ChatGPTOAuthTokenBundle {
+        ChatGPTOAuthTokenBundle(
+            accessToken: "access",
+            idToken: jwt(claims: ["chatgpt_account_id": account, "chatgpt_user_id": user]),
+            refreshToken: refreshToken,
+            accountID: account,
+            planType: nil
+        )
+    }
+
     func testOAuthErrorBodyOmitsNonJSONTokenShapedResponse() {
         let leakedToken = "sk-proj-this-must-never-reach-diagnostics"
 

@@ -477,7 +477,7 @@ help:
 		'make bindings-hardener-test  generated secret-binding hardener regression tests'
 
 sync: $(STAMP_SYNC)
-$(STAMP_SYNC):
+$(STAMP_SYNC): $(IOS_SCRIPTS)/sync-codex.sh
 	@echo "==> Syncing codex submodule..."
 	@$(IOS_SCRIPTS)/sync-codex.sh --preserve-current
 	@touch $@

@@ -39,8 +39,16 @@ Current automated checks:
   - validate persisted transport selection and WebRTC request shaping
 - `ChatGPTOAuthLoopbackServerTest`
   - validates the loopback callback response and OAuth error paths
+- `ChatGPTOAuthRefreshTest`
+  - validates that a token refresh is saved only over the login it belongs to,
+    keeps the stored refresh token when the server sends none, and never undoes
+    a sign-out or a newer login
 - `ActiveTerminalRegistryTest` and `GhosttySurfaceSnapshotTest`
   - validate remote-terminal selection and Ghostty surface behavior
+- `ActiveTurnWidgetTest`
+  - checks the home-screen widget's labels for zero, one, many, and more than 99
+    active turns; the widget content takes only that count, so it receives no
+    prompts, models, context, or tool details
 - Composer, snapshot, session-derivation, and rendering tests
   - cover payload shaping, snapshot projections, session grouping, Markdown,
     slash commands, response errors, and text sizing
