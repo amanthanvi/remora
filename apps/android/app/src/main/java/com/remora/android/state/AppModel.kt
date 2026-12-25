@@ -753,12 +753,14 @@ class AppModel private constructor(context: android.content.Context) {
 
     suspend fun restoreStoredLocalChatGptAuth(serverId: String): Boolean {
         val storedTokens = ChatGPTOAuthTokenStore(appContext).load() ?: return false
-        val refreshedTokens = runCatching {
-            ChatGPTOAuth.refreshStoredTokens(
-                context = appContext,
-                previousAccountId = null,
-            )
-        }.getOrNull()
+        val refreshedTokens = try {
+            ChatGPTOAuth.refreshStoredTokens(appContext)
+        } catch (error: ChatGPTOAuthAccountMismatchException) {
+            _lastError.value = error.message
+            return false
+        } catch (_: Exception) {
+            null
+        }
         if (refreshedTokens != null &&
             loginStoredLocalChatGptAuth(serverId, refreshedTokens)
         ) {
@@ -772,10 +774,7 @@ class AppModel private constructor(context: android.content.Context) {
         }
         delay(2_000)
         return runCatching {
-            ChatGPTOAuth.refreshStoredTokens(
-                context = appContext,
-                previousAccountId = null,
-            )
+            ChatGPTOAuth.refreshStoredTokens(appContext)
         }.getOrNull()?.let { retriedRefresh ->
             loginStoredLocalChatGptAuth(serverId, retriedRefresh)
         } == true

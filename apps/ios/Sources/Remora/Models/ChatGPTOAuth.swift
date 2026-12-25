@@ -56,7 +56,7 @@ enum ChatGPTOAuthError: LocalizedError {
         case .tokenExchangeFailed(let status, let message):
             return "ChatGPT token exchange failed (\(status)): \(message)"
         case .refreshAccountMismatch:
-            return "ChatGPT refresh returned a different account than expected."
+            return "The ChatGPT account changed while its login was being refreshed. Try again, or sign in to ChatGPT again."
         case .keychain(let status):
             return "Keychain error (\(status))"
         }
@@ -211,41 +211,43 @@ enum ChatGPTOAuth {
     }
 
     static func loadStoredOrRefreshedTokens() async throws -> ChatGPTOAuthTokenBundle {
-        let stored = try ChatGPTOAuthTokenStore.shared.load()
+        let store = ChatGPTOAuthTokenStore.shared
         do {
-            return try await refreshStoredTokens(
-                previousAccountID: stored?.accountID,
-                storedTokens: stored
+            return try await refreshTokens(
+                load: { try store.load() },
+                exchange: { try await exchangeRefreshToken($0, fallbackRefreshToken: $0) },
+                save: { try store.save($0) }
             )
+        } catch ChatGPTOAuthError.refreshAccountMismatch {
+            // Not a connection problem, so don't hide it behind the stored login.
+            throw ChatGPTOAuthError.refreshAccountMismatch
         } catch {
-            if let stored {
-                return stored
-            }
-            throw error
+            guard let stored = try store.load() else { throw error }
+            return stored
         }
     }
 
-    static func refreshStoredTokens(
-        previousAccountID: String?,
-        storedTokens: ChatGPTOAuthTokenBundle? = nil
+    /// Refreshes the stored login and saves the result only over a login for the same account.
+    ///
+    /// The store is read again after the exchange, because the user can sign out or switch
+    /// accounts while it runs.
+    static func refreshTokens(
+        load: () throws -> ChatGPTOAuthTokenBundle?,
+        exchange: (String) async throws -> ChatGPTOAuthTokenBundle,
+        save: (ChatGPTOAuthTokenBundle) throws -> Void
     ) async throws -> ChatGPTOAuthTokenBundle {
-        guard let stored = try (storedTokens ?? ChatGPTOAuthTokenStore.shared.load()) else {
+        guard let stored = try load() else {
             throw ChatGPTOAuthError.missingStoredTokens
         }
         guard let refreshToken = stored.refreshToken, !refreshToken.isEmpty else {
             throw ChatGPTOAuthError.missingRefreshToken
         }
-
-        let refreshed = try await exchangeRefreshToken(
-            refreshToken,
-            fallbackRefreshToken: refreshToken
-        )
-        if let previousAccountID, !previousAccountID.isEmpty,
-           refreshed.accountID != previousAccountID,
-           stored.accountID != previousAccountID {
+        let refreshed = try await exchange(refreshToken)
+        guard refreshed.accountID == stored.accountID,
+              try load()?.accountID == stored.accountID else {
             throw ChatGPTOAuthError.refreshAccountMismatch
         }
-        try ChatGPTOAuthTokenStore.shared.save(refreshed)
+        try save(refreshed)
         return refreshed
     }
 
