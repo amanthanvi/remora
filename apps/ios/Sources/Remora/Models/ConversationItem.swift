@@ -820,8 +820,7 @@ private extension HydratedConversationItemContent {
                         widgetHTML: data.widgetHtml,
                         width: CGFloat(data.width),
                         height: CGFloat(data.height),
-                        isFinalized: data.isFinalized,
-                        appId: data.appId.flatMap { $0.isEmpty ? nil : $0 }
+                        isFinalized: data.isFinalized
                     ),
                     status: data.status
                 )

@@ -148,7 +148,6 @@ struct ConversationMessageList: View {
                                         return false
                                     }(),
                                     serverId: activeThreadKey.serverId,
-                                    originThreadId: activeThreadKey.threadId,
                                     agentDirectoryVersion: agentDirectoryVersion,
                                     messageActionsDisabled: messageActionsDisabled,
                                     onToggleExpansion: {

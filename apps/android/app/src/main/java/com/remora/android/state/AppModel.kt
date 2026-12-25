@@ -20,8 +20,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
 import uniffi.codex_mobile_client.AppClient
-import uniffi.codex_mobile_client.AppMinigameRequest
-import uniffi.codex_mobile_client.AppMinigameResult
 import com.remora.android.ui.common.AgentRuntimeKind
 import uniffi.codex_mobile_client.AppSessionSummary
 import uniffi.codex_mobile_client.AppSnapshotRecord
@@ -301,54 +299,6 @@ class AppModel private constructor(context: android.content.Context) {
 
     fun clearComposerDraft(threadKey: ThreadKey) {
         setComposerDraft(threadKey, ComposerDraft.EMPTY)
-    }
-
-    // --- Thinking-indicator minigame -----------------------------------------
-
-    private val _minigameOverlay = MutableStateFlow<MinigameOverlayState>(MinigameOverlayState.Idle)
-    val minigameOverlay: StateFlow<MinigameOverlayState> = _minigameOverlay.asStateFlow()
-    private var minigameJob: Job? = null
-
-    fun requestMinigame(
-        parentThreadId: String,
-        serverId: String,
-        lastUserMessage: String?,
-        lastAssistantMessage: String?,
-    ) {
-        if (!com.remora.android.ui.ExperimentalFeatures.isEnabled(
-                com.remora.android.ui.RemoraFeature.THINKING_MINIGAME
-            )) return
-        if (_minigameOverlay.value !is MinigameOverlayState.Idle) return
-        _minigameOverlay.value = MinigameOverlayState.Loading
-        minigameJob?.cancel()
-        minigameJob = scope.launch {
-            try {
-                val result: AppMinigameResult = client.startMinigame(
-                    AppMinigameRequest(
-                        serverId = serverId,
-                        parentThreadId = parentThreadId,
-                        lastUserMessage = lastUserMessage,
-                        lastAssistantMessage = lastAssistantMessage,
-                    )
-                )
-                _minigameOverlay.value = MinigameOverlayState.Shown(
-                    MinigameContent(
-                        html = result.widgetHtml,
-                        title = result.title,
-                        width = result.width.toFloat(),
-                        height = result.height.toFloat(),
-                    )
-                )
-            } catch (t: Throwable) {
-                _minigameOverlay.value = MinigameOverlayState.Failed(t.message ?: t.toString())
-            }
-        }
-    }
-
-    fun dismissMinigame() {
-        minigameJob?.cancel()
-        minigameJob = null
-        _minigameOverlay.value = MinigameOverlayState.Idle
     }
 
     // --- Subscription lifecycle ----------------------------------------------
@@ -1191,15 +1141,6 @@ class AppModel private constructor(context: android.content.Context) {
             is AppStoreUpdateRecord.RealtimeOutputAudioDelta -> Unit
             is AppStoreUpdateRecord.RealtimeError -> refreshSnapshot()
             is AppStoreUpdateRecord.RealtimeClosed -> refreshSnapshot()
-            is AppStoreUpdateRecord.SavedAppsChanged -> {
-                // R3: Rust broadcasts this whenever the saved-apps index/HTML/
-                // state changes (show_widget finalize, update, delete). Reload
-                // the Kotlin mirror so home-row takeover and Apps list can
-                // react without a full snapshot churn.
-                try {
-                    SavedAppsStore.reload(appContext)
-                } catch (_: Exception) {}
-            }
             is AppStoreUpdateRecord.DynamicWidgetStreaming ->
                 applyStreamingWidget(update.key, update.itemId, update.widget)
             is AppStoreUpdateRecord.TerminalSessionsChanged -> refreshSnapshot()

@@ -141,10 +141,6 @@ final class AppModel {
         self.ssh = ssh ?? bridges.ssh
         self.reconnectController = reconnectController ?? bridges.reconnectController
 
-        // Register the saved-apps directory with the Rust client so the
-        // dynamic-tool finalize hook can auto-upsert on `show_widget` calls.
-        // Without this, auto-save silently no-ops.
-        self.client.setSavedAppsDirectory(directory: SavedAppsDirectory.path)
         self.client.setSlingshotCredentialsDirectory(directory: MobilePreferencesDirectory.path)
 
         // Route Swift presentation lookups through the Rust-owned
@@ -560,8 +556,6 @@ final class AppModel {
             await refreshSnapshot()
         case .realtimeClosed:
             await refreshSnapshot()
-        case .savedAppsChanged:
-            SavedAppsStore.shared.reload()
         case .dynamicWidgetStreaming(let key, let itemId, _, let widget):
             applyStreamingWidget(key: key, itemId: itemId, widget: widget)
         case .terminalSessionsChanged:

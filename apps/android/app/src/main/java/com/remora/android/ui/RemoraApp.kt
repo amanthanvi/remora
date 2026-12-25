@@ -333,7 +333,6 @@ fun RemoraApp(
             conversationWorkflowBlocked ||
             navigationPaneInputFocused ||
             currentRoute is Route.Terminal ||
-            currentRoute is Route.SavedApp ||
             visibleApprovals.isNotEmpty() ||
             visibleUserInputs.isNotEmpty() ||
             showCommandPalette ||
@@ -440,7 +439,6 @@ fun RemoraApp(
                         onOpenConversation = navigateToConversation,
                         onShowDiscovery = { showDiscovery = true },
                         onShowSettings = { showSettings = true },
-                        onShowApps = { navigate(Route.Apps) },
                         onOpenProjectPicker = { showProjectPicker = true },
                         onOpenAccount = { serverId -> showAccountForServer = serverId },
                         selectedProject = selectedProject,
@@ -473,7 +471,6 @@ fun RemoraApp(
                                 }
                             }
                         },
-                        onOpenSavedApp = { appId -> navigate(Route.SavedApp(appId)) },
                         onOpenTerminal = if (ExperimentalFeatures.isEnabled(RemoraFeature.TERMINAL)) {
                             { navigate(Route.Terminal()) }
                         } else {
@@ -502,7 +499,6 @@ fun RemoraApp(
                         onBack = navigateBack,
                         onInfo = { navigate(Route.ConversationInfo(route.key)) },
                         onShowDirectoryPicker = { openDirectoryPicker(route.key.serverId) },
-                        onOpenSavedApp = { appId -> navigate(Route.SavedApp(appId)) },
                         onComposerFocusChanged = { conversationWorkflowBlocked = it },
                     )
                 }
@@ -598,21 +594,6 @@ fun RemoraApp(
                     )
                 }
 
-                is Route.Apps -> {
-                    com.remora.android.ui.apps.AppsListScreen(
-                        onBack = navigateBack,
-                        onOpenApp = { appId -> navigate(Route.SavedApp(appId)) },
-                    )
-                }
-
-                is Route.SavedApp -> {
-                    com.remora.android.ui.apps.SavedAppScreen(
-                        appId = route.appId,
-                        onBack = navigateBack,
-                        onOpenConversation = { key -> navigate(Route.Conversation(key)) },
-                    )
-                }
-
                 is Route.Terminal -> {
                     TerminalScreen(
                         preferredRemoraLinkHostId = route.preferredRemoraLinkHostId,
@@ -690,10 +671,6 @@ fun RemoraApp(
                     onOpenAccount = { serverId ->
                         showSettings = false
                         showAccountForServer = serverId
-                    },
-                    onOpenApps = {
-                        showSettings = false
-                        navigate(Route.Apps)
                     },
                 )
             }

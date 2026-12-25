@@ -21,7 +21,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -40,19 +39,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,10 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -82,8 +75,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.remora.android.state.SavedAppsStore
 import com.remora.android.ui.BerkeleyMono
 import com.remora.android.ui.LocalAppModel
 import com.remora.android.ui.RemoraTextStyle
@@ -91,10 +82,7 @@ import com.remora.android.ui.RemoraTheme
 import com.remora.android.ui.LocalTextScale
 import com.remora.android.ui.scaled
 import com.remora.android.state.AppModel
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
 import org.json.JSONArray
-import org.json.JSONObject
 import uniffi.codex_mobile_client.AppMessageRenderBlock
 import uniffi.codex_mobile_client.AppOperationStatus
 import uniffi.codex_mobile_client.HydratedConversationItem
@@ -109,14 +97,8 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun WidgetRow(
     data: uniffi.codex_mobile_client.HydratedWidgetData,
-    originThreadId: String?,
-    onOpenSavedApp: ((String) -> Unit)?,
     onWidgetPrompt: ((String) -> Unit)?,
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val slug = data.appId?.takeIf { it.isNotBlank() }
-
     // Dynamic height: seeded from the widget's declared height (same
     // `coerceIn(200, 720)` floor/ceiling as before) and then updated by the
     // shell's `_reportHeight` bridge calls once morphdom has rendered.
@@ -234,7 +216,7 @@ internal fun WidgetRow(
                     }
                     loadDataWithBaseURL(
                         "https://widget.local/",
-                        wrapWidgetHtml(""),
+                        widgetShellHtml(),
                         "text/html",
                         "utf-8",
                         null,
@@ -267,21 +249,6 @@ internal fun WidgetRow(
             },
         )
 
-        if (slug != null && data.isFinalized && originThreadId != null) {
-            SavedAsAppChip(
-                slug = slug,
-                onClick = {
-                    scope.launch {
-                        val app = try {
-                            SavedAppsStore.appForSlug(context, slug, originThreadId)
-                        } catch (_: Exception) { null }
-                        if (app != null) {
-                            onOpenSavedApp?.invoke(app.id)
-                        }
-                    }
-                },
-            )
-        }
     }
 }
 
@@ -305,54 +272,6 @@ internal fun pushWidgetContent(
     webView.evaluateJavascript(js, null)
 }
 
-@Composable
-private fun SavedAsAppChip(
-    slug: String,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .background(
-                RemoraTheme.surfaceLight.copy(alpha = 0.5f),
-                RoundedCornerShape(6.dp),
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(
-            imageVector = Icons.Filled.GridView,
-            contentDescription = null,
-            tint = RemoraTheme.accent,
-            modifier = Modifier.size(10.dp),
-        )
-        Text(
-            text = "Saved as",
-            color = RemoraTheme.accent,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-        )
-        Text(
-            text = slug,
-            color = RemoraTheme.accent,
-            fontSize = 11.sp,
-            fontFamily = RemoraTheme.monoFont,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
-}
-
-/**
- * Optional app-mode state injection. When provided, [wrapWidgetHtml] splices a
- * JS block that exposes `window.loadAppState()` / `window.saveAppState(obj)`
- * to the widget script. Leaving it `null` produces the plain timeline shell.
- */
-data class AppStateInjection(
-    val stateJson: String?,
-    val schemaVersion: UInt,
-)
-
 /**
  * Timeline widget WebView shell, byte-equivalent (modulo theme tokens and
  * bridge routing) to iOS's [WidgetWebView.buildShellHTML]. The shell is
@@ -360,24 +279,8 @@ data class AppStateInjection(
  * `window._setContent(html)` / `window._runScripts()` via `evaluateJavascript`
  * — never a full reload. Height reports back through the
  * `__RemoraWidgetBridge.height` bridge; `sendPrompt` and `openLink` likewise.
- *
- * When [appState] is provided, a second inline script block is spliced before
- * `window._morphReady = false;` (matching iOS's `buildAppModeShellHTML`
- * splice point) so the saved-app JS bridge (`loadAppState`/`saveAppState`)
- * is available synchronously to user widget scripts on first render.
  */
-internal fun wrapWidgetHtml(
-    widgetHtml: String,
-    appState: AppStateInjection? = null,
-): String {
-    // Note: `widgetHtml` is not spliced into `<body>` anymore. Callers drive
-    // content in through `window._setContent(...)` after the shell loads —
-    // see `WidgetRow`/`SavedAppScreen`. We keep the parameter for API
-    // compatibility and as a one-shot initial payload via `_pending` for
-    // callers who prefer the declarative path.
-    val body = widgetHtml.trim()
-    val initialPending = if (body.isEmpty()) "null" else "'${escapeJsString(body)}'"
-    val appInjection = appState?.let { buildAppStateInjection(it) } ?: ""
+internal fun widgetShellHtml(): String {
     return """
         <!DOCTYPE html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1.0">
@@ -470,37 +373,13 @@ internal fun wrapWidgetHtml(
         </style>
         </head><body><div id="root"></div>
         <script>
-        // Shared message router. Defined before any other shell script (and
-        // before the optional app-mode injection) so both paths can call it
-        // synchronously. Routes {_type,...} payloads through whichever
+        // Message router. Defined before any other shell script so they can
+        // call it synchronously. Routes {_type,...} payloads through whichever
         // JS-to-native bridge is present:
-        //   - __RemoraAppBridge: saved-app saveAppState channel.
         //   - __RemoraWidgetBridge: height / sendPrompt / openLink / ready.
         //   - webkit.messageHandlers.widget: iOS fallback (no-op on Android).
         function __postWidgetMessage(msg) {
             try {
-                if (msg && msg._type === 'saveAppState'
-                    && window.__RemoraAppBridge
-                    && typeof window.__RemoraAppBridge.saveAppState === 'function') {
-                    window.__RemoraAppBridge.saveAppState(msg.value, msg.schema|0);
-                    return true;
-                }
-                if (msg && msg._type === 'structuredResponse'
-                    && window.__RemoraAppBridge
-                    && typeof window.__RemoraAppBridge.structuredResponse === 'function') {
-                    // Android @JavascriptInterface only accepts primitives —
-                    // stringify the schema object before handing it off. iOS
-                    // goes through postMessage and can pass the object as-is.
-                    var schemaStr;
-                    try { schemaStr = JSON.stringify(msg.responseFormat); }
-                    catch (_) { schemaStr = 'null'; }
-                    window.__RemoraAppBridge.structuredResponse(
-                        String(msg.requestId || ''),
-                        String(msg.prompt || ''),
-                        schemaStr
-                    );
-                    return true;
-                }
                 if (window.__RemoraWidgetBridge) {
                     var b = window.__RemoraWidgetBridge;
                     if (msg._type === 'height' && typeof b.height === 'function') {
@@ -528,10 +407,9 @@ internal fun wrapWidgetHtml(
             return false;
         }
         </script>
-        $appInjection
         <script>
         window._morphReady = false;
-        window._pending = $initialPending;
+        window._pending = null;
         window._lastHeight = 0;
         window._heightObserver = null;
         window._reportHeight = function() {
@@ -610,73 +488,6 @@ internal fun wrapWidgetHtml(
         <script src="https://cdn.jsdelivr.net/npm/morphdom@2.7.4/dist/morphdom-umd.min.js"
             onload="window._morphReady=true;if(window._pending){window._setContent(window._pending);window._pending=null;}__postWidgetMessage({_type:'ready'});"></script>
         </body></html>
-    """.trimIndent()
-}
-
-/**
- * JS block providing the `loadAppState` / `saveAppState` bridge consumed by
- * saved-app-mode widgets. Spliced into the shell before
- * `window._morphReady = false;` (mirrors iOS's `buildAppModeShellHTML`) so
- * user widget scripts can call the bridge synchronously during first render.
- *
- * The raw state JSON is sanitized by replacing `</` with `<\/` before being
- * spliced into the inline script to prevent a stray `</script>` sequence in
- * user data from closing our tag.
- */
-private fun buildAppStateInjection(appState: AppStateInjection): String {
-    val escapedJson = appState.stateJson
-        ?.let { org.json.JSONObject.quote(it) }
-        ?.replace("</", "<\\/")
-        ?: "null"
-    val schema = appState.schemaVersion.toLong()
-    return """
-        <script>
-          window._initialAppState = $escapedJson;
-          window._appStateSchemaVersion = $schema;
-          window.loadAppState = function() {
-            try {
-              if (window._initialAppState == null) return null;
-              return JSON.parse(window._initialAppState);
-            } catch (_) { return null; }
-          };
-          window.saveAppState = function(obj) {
-            var payload;
-            try { payload = JSON.stringify(obj); } catch (_) { return false; }
-            return __postWidgetMessage({
-              _type: 'saveAppState',
-              value: payload,
-              schema: window._appStateSchemaVersion,
-            });
-          };
-          (function(){
-            var nextId = 1;
-            var pending = new Map();
-            window.structuredResponse = function(req) {
-              var id = 'sr-' + (nextId++);
-              return new Promise(function(resolve, reject) {
-                pending.set(id, { resolve: resolve, reject: reject });
-                var fmt = (req && req.responseFormat) || null;
-                __postWidgetMessage({
-                  _type: 'structuredResponse',
-                  requestId: id,
-                  prompt: String((req && req.prompt) || ''),
-                  responseFormat: fmt,
-                });
-              });
-            };
-            window.__resolveStructuredResponse = function(id, jsonText) {
-              var p = pending.get(id); if (!p) return;
-              pending.delete(id);
-              try { p.resolve(JSON.parse(jsonText)); }
-              catch (e) { p.reject(new Error('invalid structured response JSON: ' + (e && e.message))); }
-            };
-            window.__rejectStructuredResponse = function(id, message) {
-              var p = pending.get(id); if (!p) return;
-              pending.delete(id);
-              p.reject(new Error(message || 'structuredResponse failed'));
-            };
-          })();
-        </script>
     """.trimIndent()
 }
 

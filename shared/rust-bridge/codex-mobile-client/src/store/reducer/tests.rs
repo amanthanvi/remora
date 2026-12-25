@@ -2583,7 +2583,7 @@ fn dynamic_tool_arg_delta_emits_streaming_update_with_growing_prefix() {
     let _ = drain_updates(&mut receiver);
 
     for chunk in [
-        r#"{"app_id":"fit","title":"Fit","widget_code":"<di"#,
+        r#"{"title":"Fit","widget_code":"<di"#,
         r#"v>hi"#,
         r#"</div>"}"#,
     ] {
@@ -2637,7 +2637,7 @@ fn dynamic_tool_arg_delta_reuses_known_item_id_when_later_delta_omits_it() {
         key: key.clone(),
         item_id: "item-1".to_string(),
         call_id: Some("call-1".to_string()),
-        delta: r#"{"app_id":"fit","title":"Fit","widget_code":"<div"#.to_string(),
+        delta: r#"{"title":"Fit","widget_code":"<div"#.to_string(),
     });
     reducer.apply_ui_event(&UiEvent::DynamicToolCallArgumentsDelta {
         key,
@@ -2722,7 +2722,7 @@ fn remove_server_clears_all_thread_update_caches() {
         key: key.clone(),
         item_id: "item-1".to_string(),
         call_id: Some("call-1".to_string()),
-        delta: r#"{"app_id":"fit","title":"Fit","widget_code":"<div>hi"#.to_string(),
+        delta: r#"{"title":"Fit","widget_code":"<div>hi"#.to_string(),
     });
     reducer.emit_thread_metadata_changed(&key);
     reducer.emit_thread_item_changed(

@@ -2321,8 +2321,7 @@ impl AppStoreReducer {
                 // deltas that do carry one don't lose it.
                 let buffer_key = call_id.clone().unwrap_or_else(|| item_id.clone());
                 // Hard cap on per-call buffer growth. Widget HTML well past
-                // this size is either a runaway stream or pathological; the
-                // saved-apps state cap is 256 KB so we match it. Once hit,
+                // this size is either a runaway stream or pathological. Once hit,
                 // further deltas are silently dropped for this call; the
                 // final ItemCompleted still delivers the full payload.
                 const MAX_BUFFER_BYTES: usize = 256 * 1024;
@@ -2970,9 +2969,6 @@ impl AppStoreReducer {
             AppStoreUpdateRecord::RealtimeClosed { key, .. } => {
                 tracing::debug!(target: "store", server_id = key.server_id, thread_id = key.thread_id, "emit RealtimeClosed")
             }
-            AppStoreUpdateRecord::SavedAppsChanged => {
-                tracing::debug!(target: "store", "emit SavedAppsChanged")
-            }
             AppStoreUpdateRecord::DynamicWidgetStreaming {
                 key,
                 item_id,
@@ -2994,14 +2990,6 @@ impl AppStoreReducer {
             }
         }
         let _ = self.updates_tx.send(update);
-    }
-
-    /// Broadcast that the `saved_apps.rs` on-disk index mutated.
-    /// Called by every saved-apps UniFFI mutation and by the
-    /// finalize-time auto-upsert hook in `dynamic_tools.rs`. Platforms
-    /// respond by re-reading via `saved_apps_list`.
-    pub(crate) fn emit_saved_apps_changed(&self) {
-        self.emit(AppStoreUpdateRecord::SavedAppsChanged);
     }
 
     /// Drop any streaming `DynamicToolCallArgumentsDelta` buffers that

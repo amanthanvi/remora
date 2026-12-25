@@ -1292,13 +1292,6 @@ fn widget_data_from_dynamic_tool_call(
         .to_string();
     let width = json_number_field(object, &["width"]).unwrap_or(800.0);
     let height = json_number_field(object, &["height"]).unwrap_or(600.0);
-    let app_id = object
-        .get("app_id")
-        .or_else(|| object.get("appId"))
-        .and_then(|value| value.as_str())
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
 
     Some(HydratedWidgetData {
         title,
@@ -1307,7 +1300,6 @@ fn widget_data_from_dynamic_tool_call(
         height,
         status: status_label.to_string(),
         is_finalized,
-        app_id,
     })
 }
 
@@ -1336,8 +1328,8 @@ fn json_number_field(
 /// - Otherwise, run a streaming extractor that finds the
 ///   `widget_code`/`widgetCode` key and returns the longest safe string
 ///   prefix we can see (handling `\\` escapes, stopping at an unescaped
-///   closing quote or end-of-buffer). `title`/`app_id` default to
-///   placeholders. `width`/`height` default to the standard 800x600.
+///   closing quote or end-of-buffer). `title` defaults to a
+///   placeholder. `width`/`height` default to the standard 800x600.
 ///
 /// Returns `None` when we can't find enough to render anything yet
 /// (e.g. we haven't seen `widget_code` opened yet).
@@ -1359,9 +1351,6 @@ pub(crate) fn streaming_widget_data_from_partial_arguments(
     }
     let title =
         extract_streaming_string_field(partial, &["title"]).unwrap_or_else(|| "Widget".to_string());
-    let app_id = extract_streaming_string_field(partial, &["app_id", "appId"])
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
     let width = extract_streaming_number_field(partial, &["width"]).unwrap_or(800.0);
     let height = extract_streaming_number_field(partial, &["height"]).unwrap_or(600.0);
 
@@ -1372,7 +1361,6 @@ pub(crate) fn streaming_widget_data_from_partial_arguments(
         height,
         status: "inProgress".to_string(),
         is_finalized: false,
-        app_id,
     })
 }
 
@@ -2537,7 +2525,7 @@ diff --git a/parser.rs b/parser.rs\n\
         // chunk at a time. Each intermediate buffer should surface the
         // longest safe `widget_code` prefix we can see.
         let chunks = [
-            r#"{"app_id":"fit-tracker","title":"Fit","widget_code":"<div"#,
+            r#"{"title":"Fit","widget_code":"<div"#,
             r#" class=\"app\">"#,
             r#"<h2>Workouts</h2>"#,
             r#"</div>"}"#,
@@ -2567,7 +2555,7 @@ diff --git a/parser.rs b/parser.rs\n\
 
     #[test]
     fn streaming_extractor_returns_none_before_widget_code_opens() {
-        let buffer = r#"{"app_id":"fit","title":"Fit","widget_"#;
+        let buffer = r#"{"title":"Fit","widget_"#;
         assert!(streaming_widget_data_from_partial_arguments(buffer).is_none());
     }
 
@@ -2593,7 +2581,6 @@ diff --git a/parser.rs b/parser.rs\n\
         assert_eq!(widget.title, "Widget");
         assert_eq!(widget.width, 800.0);
         assert_eq!(widget.height, 600.0);
-        assert_eq!(widget.app_id, None);
         assert!(!widget.is_finalized);
     }
 

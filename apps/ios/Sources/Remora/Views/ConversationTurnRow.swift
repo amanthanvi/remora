@@ -8,7 +8,6 @@ struct ConversationTurnRow: View, Equatable {
     let viewportHeight: CGFloat
     let showTypingIndicator: Bool
     let serverId: String
-    let originThreadId: String?
     let agentDirectoryVersion: UInt64
     @Environment(\.textScale) private var textScale
     let messageActionsDisabled: Bool
@@ -31,7 +30,6 @@ struct ConversationTurnRow: View, Equatable {
             lhs.viewportHeight == rhs.viewportHeight &&
             lhs.showTypingIndicator == rhs.showTypingIndicator &&
             lhs.serverId == rhs.serverId &&
-            lhs.originThreadId == rhs.originThreadId &&
             lhs.agentDirectoryVersion == rhs.agentDirectoryVersion &&
             lhs.messageActionsDisabled == rhs.messageActionsDisabled
     }
@@ -50,7 +48,6 @@ struct ConversationTurnRow: View, Equatable {
                 items: turn.items,
                 isLive: turn.isLive,
                 serverId: serverId,
-                originThreadId: originThreadId,
                 agentDirectoryVersion: agentDirectoryVersion,
                 messageActionsDisabled: messageActionsDisabled,
                 onStreamingSnapshotRendered: onStreamingSnapshotRendered,

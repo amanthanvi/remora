@@ -40,7 +40,6 @@ internal class AndroidRelayRuntime private constructor(context: Context) {
         registerSshHostTrustStore(TerminalSshTrustStore(SshTrustStore(context)))
         registerBundledCliTools()
         client = AppClient()
-        client.setSavedAppsDirectory(SavedAppsDirectory.path(context))
         client.setSlingshotCredentialsDirectory(MobilePreferencesDirectory.path(context))
         reconnectController = ReconnectController().also {
             it.setCredentialProvider(KotlinSshCredentialProvider(SshCredentialStore(context)))

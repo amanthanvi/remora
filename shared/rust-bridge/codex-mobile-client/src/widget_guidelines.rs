@@ -15,10 +15,9 @@ const UI_COMPONENTS: &str = include_str!("widget_guidelines/ui_components.md");
 const COLOR_PALETTE: &str = include_str!("widget_guidelines/color_palette.md");
 const CHARTS_CHART_JS: &str = include_str!("widget_guidelines/charts_chart_js.md");
 const DIAGRAM_TYPES: &str = include_str!("widget_guidelines/diagram_types.md");
-const APP: &str = include_str!("widget_guidelines/app.md");
 
 /// Available module names for the `visualize_read_me` tool schema.
-pub const AVAILABLE_MODULES: &[&str] = &["art", "mockup", "interactive", "chart", "diagram", "app"];
+pub const AVAILABLE_MODULES: &[&str] = &["art", "mockup", "interactive", "chart", "diagram"];
 
 /// Developer-instructions preamble prepended to local-server thread
 /// starts when the generative-UI dynamic tools are registered. Tells the
@@ -29,16 +28,27 @@ pub const GENERATIVE_UI_PREAMBLE: &str = concat!(
     "dashboard, tracker, calculator, simulator, chart, diagram, ",
     "illustration, mockup, form, timer, or anything visual or ",
     "interactive. It renders HTML/CSS/JS inline in the conversation — ",
-    "no files, no build step, no setup.\n",
-    "\n",
-    "Each widget takes an `app_id` slug (lowercase kebab-case, e.g. ",
-    "`fitness-tracker`). Reuse an existing slug to update an app in ",
-    "place; use a fresh slug for a new app. Apps already saved in this ",
-    "thread, if any, are listed below — prefer updating when the user ",
-    "asks for a change to something you already built. Use the `app` ",
-    "module of `visualize_read_me` for anything stateful (trackers, ",
-    "notes, game saves)."
+    "no files, no build step, no setup. Widgets do not keep data after ",
+    "the conversation is closed."
 );
+
+/// Prepend [`GENERATIVE_UI_PREAMBLE`] when this thread registers `show_widget`.
+/// Platforms decide whether to pass the generative-UI tools in.
+pub(crate) fn with_generative_ui_preamble(
+    dynamic_tools: &Option<Vec<AppDynamicToolSpec>>,
+    existing: Option<String>,
+) -> Option<String> {
+    let has_show_widget = dynamic_tools
+        .as_ref()
+        .is_some_and(|tools| tools.iter().any(|tool| tool.name == "show_widget"));
+    if !has_show_widget {
+        return existing;
+    }
+    Some(match existing {
+        Some(prev) if !prev.trim().is_empty() => format!("{GENERATIVE_UI_PREAMBLE}\n\n{prev}"),
+        _ => GENERATIVE_UI_PREAMBLE.to_string(),
+    })
+}
 
 /// Sections required by each module.
 fn sections_for_module(module: &str) -> &'static [&'static str] {
@@ -48,7 +58,6 @@ fn sections_for_module(module: &str) -> &'static [&'static str] {
         "interactive" => &["ui_components", "color_palette"],
         "chart" => &["ui_components", "color_palette", "charts_chart_js"],
         "diagram" => &["color_palette", "svg_setup", "diagram_types"],
-        "app" => &["ui_components", "color_palette", "app"],
         _ => &[],
     }
 }
@@ -61,7 +70,6 @@ fn section_content(name: &str) -> &'static str {
         "color_palette" => COLOR_PALETTE,
         "charts_chart_js" => CHARTS_CHART_JS,
         "diagram_types" => DIAGRAM_TYPES,
-        "app" => APP,
         _ => "",
     }
 }
@@ -166,7 +174,7 @@ fn read_me_tool_spec() -> AppDynamicToolSpec {
     }
 }
 
-pub(crate) fn show_widget_tool_spec() -> AppDynamicToolSpec {
+fn show_widget_tool_spec() -> AppDynamicToolSpec {
     let schema = serde_json::json!({
         "type": "object",
         "properties": {
@@ -174,21 +182,9 @@ pub(crate) fn show_widget_tool_spec() -> AppDynamicToolSpec {
                 "type": "boolean",
                 "description": "Confirm you have already called visualize_read_me in this conversation."
             },
-            "app_id": {
-                "type": "string",
-                "description": concat!(
-                    "Short slug identifying this app across regenerations in the CURRENT thread. ",
-                    "Lowercase, hyphen-separated, alphanumerics only (e.g. 'fitness-tracker', ",
-                    "'todo-list', 'budget-calculator'). Reuse the SAME app_id to update an existing ",
-                    "app in this thread — its persistent JSON state will survive the rewrite. Pick ",
-                    "a fresh slug to create a new app. Slugs are scoped per-thread: the same slug in ",
-                    "another thread is a different app. Check the developer instructions at the top ",
-                    "of this conversation for apps already saved in this thread."
-                )
-            },
             "title": {
                 "type": "string",
-                "description": "Human-facing title (used in the Apps list). 1-5 words."
+                "description": "Human-facing title. 1-5 words."
             },
             "widget_code": {
                 "type": "string",
@@ -206,7 +202,7 @@ pub(crate) fn show_widget_tool_spec() -> AppDynamicToolSpec {
                 "description": "Widget height in pixels. Default: 600."
             }
         },
-        "required": ["i_have_seen_read_me", "app_id", "title", "widget_code"]
+        "required": ["i_have_seen_read_me", "title", "widget_code"]
     });
 
     AppDynamicToolSpec {
@@ -217,13 +213,8 @@ pub(crate) fn show_widget_tool_spec() -> AppDynamicToolSpec {
             "inline in the conversation (native WebView with full HTML/CSS/JS, ",
             "Canvas, and CDN libraries). Use this whenever the user asks for ",
             "something visual or interactive.\n\n",
-            "Setup: call `visualize_read_me` once first — use the `app` module ",
-            "for anything that needs to persist user data, otherwise ",
-            "`interactive`, `chart`, `mockup`, `art`, or `diagram`.\n\n",
-            "Identity: `app_id` is a lowercase-kebab-case slug (e.g. ",
-            "`fitness-tracker`). Reusing an existing slug updates that saved ",
-            "app in place and preserves its state; a fresh slug creates a new ",
-            "app.\n\n",
+            "Setup: call `visualize_read_me` once first with the module that ",
+            "fits: `interactive`, `chart`, `mockup`, `art`, or `diagram`.\n\n",
             "Structure HTML as a fragment: no DOCTYPE/<html>/<head>/<body>. ",
             "Style first (<style> block under ~15 lines), then HTML content, ",
             "then <script> tags last. Scripts execute after streaming ",
@@ -238,5 +229,58 @@ pub(crate) fn show_widget_tool_spec() -> AppDynamicToolSpec {
         .to_string(),
         input_schema_json: serde_json::to_string(&schema).unwrap_or_default(),
         defer_loading: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXISTING: &str = "user instructions";
+
+    #[test]
+    fn preamble_is_added_only_when_show_widget_is_registered() {
+        let widget_tools = Some(generative_ui_dynamic_tool_specs());
+        let combined = with_generative_ui_preamble(&widget_tools, Some(EXISTING.to_string()))
+            .expect("instructions");
+        assert!(combined.starts_with(GENERATIVE_UI_PREAMBLE));
+        assert!(combined.ends_with(EXISTING));
+        assert_eq!(
+            with_generative_ui_preamble(&widget_tools, None).as_deref(),
+            Some(GENERATIVE_UI_PREAMBLE)
+        );
+
+        let other_tools = Some(vec![read_me_tool_spec()]);
+        for tools in [None, other_tools] {
+            assert_eq!(
+                with_generative_ui_preamble(&tools, Some(EXISTING.to_string())).as_deref(),
+                Some(EXISTING)
+            );
+        }
+    }
+
+    #[test]
+    fn model_is_not_told_that_widgets_can_be_saved() {
+        let mut text = format!(
+            "{GENERATIVE_UI_PREAMBLE}{}",
+            get_guidelines(
+                &AVAILABLE_MODULES
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+            )
+        );
+        for spec in generative_ui_dynamic_tool_specs() {
+            text.push_str(&spec.description);
+            text.push_str(&spec.input_schema_json);
+        }
+        for removed in [
+            "app_id",
+            "saveAppState",
+            "loadAppState",
+            "structuredResponse",
+        ] {
+            assert!(!text.contains(removed), "{removed} is still advertised");
+        }
     }
 }
