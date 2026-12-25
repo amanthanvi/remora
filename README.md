@@ -1,5 +1,18 @@
 # Remora
 
+> [!WARNING]
+> **Remora is no longer maintained.** This repository was archived in December 2026 and gets no
+> more fixes, including security fixes.
+>
+> - **Use instead:** [T3 Code](https://github.com/pingdotgg/t3code) controls Codex, Claude Code and
+>   other coding agents from a phone or computer.
+> - **Last state:** both apps build from source and nothing was ever released. The last changes fixed
+>   ChatGPT login handling, removed prompt text from the Android home-screen widget and repaired
+>   first-time setup.
+> - **Known problems:** signing out on iOS leaves the ChatGPT login in the device's Keychain. The iOS
+>   app needs Xcode 26, because a pinned dependency doesn't compile with Xcode 27.2.
+> - **Unfinished work** is in the `archive/` branches and the `archive/command-center-2026-08` tag.
+
 Remora is a native iOS and Android client for
 [Codex](https://github.com/openai/codex). It connects to local or remote Codex
 servers, manages sessions, and shares mobile runtime logic through a Rust core.
