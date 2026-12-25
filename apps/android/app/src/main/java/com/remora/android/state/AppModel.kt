@@ -706,11 +706,12 @@ class AppModel private constructor(context: android.content.Context) {
     }
 
     suspend fun restoreStoredLocalAuthState(serverId: String) {
-        val apiKeyStore = OpenAIApiKeyStore(appContext)
-        val storedApiKey = apiKeyStore.load()
         if (restoreStoredLocalChatGptAuth(serverId)) {
             return
         }
+        // Read only now, because the user can sign out while the ChatGPT login is being restored.
+        val apiKeyStore = OpenAIApiKeyStore(appContext)
+        val storedApiKey = apiKeyStore.load()
         apiKeyStore.applyToEnvironment()
         if (!storedApiKey.isNullOrBlank() && loginStoredLocalApiKeyAuth(serverId, storedApiKey)) {
             return
@@ -751,34 +752,12 @@ class AppModel private constructor(context: android.content.Context) {
         return snapshot.value?.servers?.firstOrNull { it.serverId == serverId }?.needsAccountLogin == false
     }
 
-    suspend fun restoreStoredLocalChatGptAuth(serverId: String): Boolean {
-        val storedTokens = ChatGPTOAuthTokenStore(appContext).load() ?: return false
-        val refreshedTokens = try {
-            ChatGPTOAuth.refreshStoredTokens(appContext)
-        } catch (error: ChatGPTOAuthAccountMismatchException) {
-            _lastError.value = error.message
-            return false
-        } catch (_: Exception) {
-            null
-        }
-        if (refreshedTokens != null &&
-            loginStoredLocalChatGptAuth(serverId, refreshedTokens)
-        ) {
-            return true
-        }
-        if (loginStoredLocalChatGptAuth(serverId, storedTokens)) {
-            return true
-        }
-        if (refreshedTokens != null) {
-            return false
-        }
-        delay(2_000)
-        return runCatching {
-            ChatGPTOAuth.refreshStoredTokens(appContext)
-        }.getOrNull()?.let { retriedRefresh ->
-            loginStoredLocalChatGptAuth(serverId, retriedRefresh)
-        } == true
-    }
+    suspend fun restoreStoredLocalChatGptAuth(serverId: String): Boolean =
+        ChatGPTOAuth.restoreStoredLogin(
+            load = ChatGPTOAuthTokenStore(appContext)::load,
+            refresh = { ChatGPTOAuth.refreshStoredTokens(appContext) },
+            login = { loginStoredLocalChatGptAuth(serverId, it) },
+        )
 
     private suspend fun loginStoredLocalChatGptAuth(
         serverId: String,

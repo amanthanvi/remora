@@ -40,8 +40,9 @@ Current automated checks:
 - `ChatGPTOAuthLoopbackServerTest`
   - validates the loopback callback response and OAuth error paths
 - `ChatGPTOAuthRefreshTest`
-  - validates that a token refresh is saved only over a login for the same account
-    and keeps the stored refresh token when the server sends none
+  - validates that a token refresh is saved only over the login it belongs to,
+    keeps the stored refresh token when the server sends none, and never undoes
+    a sign-out or a newer login
 - `ActiveTerminalRegistryTest` and `GhosttySurfaceSnapshotTest`
   - validate remote-terminal selection and Ghostty surface behavior
 - Composer, snapshot, session-derivation, and rendering tests

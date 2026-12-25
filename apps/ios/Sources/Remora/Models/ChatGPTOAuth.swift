@@ -56,7 +56,7 @@ enum ChatGPTOAuthError: LocalizedError {
         case .tokenExchangeFailed(let status, let message):
             return "ChatGPT token exchange failed (\(status)): \(message)"
         case .refreshAccountMismatch:
-            return "The ChatGPT account changed while its login was being refreshed. Try again, or sign in to ChatGPT again."
+            return "ChatGPT returned a login for a different account. Sign in to ChatGPT again."
         case .keychain(let status):
             return "Keychain error (\(status))"
         }
@@ -212,26 +212,35 @@ enum ChatGPTOAuth {
 
     static func loadStoredOrRefreshedTokens() async throws -> ChatGPTOAuthTokenBundle {
         let store = ChatGPTOAuthTokenStore.shared
+        return try await loadStoredOrRefreshedTokens(
+            load: { try store.load() },
+            exchange: { try await exchangeRefreshToken($0, fallbackRefreshToken: $0) },
+            save: { try store.save($0) }
+        )
+    }
+
+    static func loadStoredOrRefreshedTokens(
+        load: () throws -> ChatGPTOAuthTokenBundle?,
+        exchange: (String) async throws -> ChatGPTOAuthTokenBundle,
+        save: (ChatGPTOAuthTokenBundle) throws -> Void
+    ) async throws -> ChatGPTOAuthTokenBundle {
         do {
-            return try await refreshTokens(
-                load: { try store.load() },
-                exchange: { try await exchangeRefreshToken($0, fallbackRefreshToken: $0) },
-                save: { try store.save($0) }
-            )
+            return try await refreshTokens(load: load, exchange: exchange, save: save)
         } catch ChatGPTOAuthError.refreshAccountMismatch {
             // Not a connection problem, so don't hide it behind the stored login.
             throw ChatGPTOAuthError.refreshAccountMismatch
         } catch {
-            guard let stored = try store.load() else { throw error }
+            guard let stored = try load() else { throw error }
             return stored
         }
     }
 
-    /// Refreshes the stored login and saves the result only over a login for the same account.
+    /// Refreshes the stored login and replaces it with the result.
     ///
-    /// The store is read again after the exchange, because the user can sign out or switch
-    /// accounts while it runs.
-    static func refreshTokens(
+    /// The result is saved only if it belongs to the same account and user, and only over the
+    /// exact login that was refreshed. The user can sign out or sign in again while the request
+    /// runs, and then the login that is stored now wins.
+    private static func refreshTokens(
         load: () throws -> ChatGPTOAuthTokenBundle?,
         exchange: (String) async throws -> ChatGPTOAuthTokenBundle,
         save: (ChatGPTOAuthTokenBundle) throws -> Void
@@ -243,12 +252,33 @@ enum ChatGPTOAuth {
             throw ChatGPTOAuthError.missingRefreshToken
         }
         let refreshed = try await exchange(refreshToken)
-        guard refreshed.accountID == stored.accountID,
-              try load()?.accountID == stored.accountID else {
+        guard let current = try load() else {
+            throw ChatGPTOAuthError.missingStoredTokens
+        }
+        guard current == stored else {
+            return current
+        }
+        guard belongToSameLogin(stored, refreshed) else {
             throw ChatGPTOAuthError.refreshAccountMismatch
         }
         try save(refreshed)
         return refreshed
+    }
+
+    /// An account ID names a workspace, which several people can share, so the user must match
+    /// too when both logins name one.
+    private static func belongToSameLogin(
+        _ lhs: ChatGPTOAuthTokenBundle,
+        _ rhs: ChatGPTOAuthTokenBundle
+    ) -> Bool {
+        guard lhs.accountID == rhs.accountID else { return false }
+        guard let lhsUser = userID(lhs), let rhsUser = userID(rhs) else { return true }
+        return lhsUser == rhsUser
+    }
+
+    private static func userID(_ tokens: ChatGPTOAuthTokenBundle) -> String? {
+        let claims = decodeJWTClaims(tokens.idToken)
+        return nonEmpty(claims["chatgpt_user_id"] as? String) ?? nonEmpty(claims["user_id"] as? String)
     }
 
     static func buildAuthorizeURL(
