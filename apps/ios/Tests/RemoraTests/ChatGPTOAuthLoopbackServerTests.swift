@@ -261,10 +261,23 @@ final class ChatGPTOAuthLoopbackServerTests: XCTestCase {
         setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout, length)
         setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, length)
         setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
-        guard connect(descriptor, info.pointee.ai_addr, info.pointee.ai_addrlen) == 0 else {
-            close(descriptor)
-            return nil
+
+        // Socket timeouts don't apply to `connect`, so wait for it with `poll`.
+        let flags = fcntl(descriptor, F_GETFL)
+        _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)
+        if connect(descriptor, info.pointee.ai_addr, info.pointee.ai_addrlen) != 0 {
+            var pending = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+            var status = errno
+            var statusLength = socklen_t(MemoryLayout<Int32>.size)
+            if status == EINPROGRESS, poll(&pending, 1, 5_000) == 1 {
+                getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &status, &statusLength)
+            }
+            guard status == 0 else {
+                close(descriptor)
+                return nil
+            }
         }
+        _ = fcntl(descriptor, F_SETFL, flags)
         return descriptor
     }
 
@@ -293,13 +306,14 @@ final class ChatGPTOAuthLoopbackServerTests: XCTestCase {
             guard let address = interface.pointee.ifa_addr,
                   [UInt8(AF_INET), UInt8(AF_INET6)].contains(address.pointee.sa_family),
                   interface.pointee.ifa_flags & UInt32(IFF_UP) != 0,
-                  interface.pointee.ifa_flags & UInt32(IFF_LOOPBACK) == 0 else { return nil }
+                  interface.pointee.ifa_flags & UInt32(IFF_LOOPBACK | IFF_POINTOPOINT) == 0 else { return nil }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             getnameinfo(
                 address, socklen_t(address.pointee.sa_len),
                 &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST
             )
-            return String(cString: host)
+            let name = String(cString: host)
+            return name.hasPrefix("fe80:") ? nil : name
         }
     }
 }
