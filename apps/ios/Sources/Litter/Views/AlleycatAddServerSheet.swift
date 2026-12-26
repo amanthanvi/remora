@@ -279,7 +279,7 @@ struct AlleycatAddServerSheet: View {
             } else {
                 ForEach(agents, id: \.name) { agent in
                     Button {
-                        guard agent.available else { return }
+                        guard isSelectableAgent(agent) else { return }
                         toggleAgentSelection(agent)
                     } label: {
                         HStack {
@@ -287,7 +287,11 @@ struct AlleycatAddServerSheet: View {
                                 HStack(spacing: 6) {
                                     Text(agent.displayName)
                                         .litterFont(.subheadline)
-                                        .foregroundColor(agent.available ? LitterTheme.textPrimary : LitterTheme.textMuted)
+                                        .foregroundColor(
+                                            isSelectableAgent(agent)
+                                                ? LitterTheme.textPrimary
+                                                : LitterTheme.textMuted
+                                        )
                                     if AgentRuntimeKind.isBetaAgentName(agent.name, displayName: agent.displayName) {
                                         BetaBadge()
                                     }
@@ -300,7 +304,7 @@ struct AlleycatAddServerSheet: View {
                             if selectedAgentNames.contains(agent.name) {
                                 Image(systemName: "checkmark.square.fill")
                                     .foregroundColor(LitterTheme.accent)
-                            } else if !agent.available {
+                            } else if !isSelectableAgent(agent) {
                                 Text("Unavailable")
                                     .litterFont(.caption)
                                     .foregroundColor(LitterTheme.textMuted)
@@ -310,7 +314,7 @@ struct AlleycatAddServerSheet: View {
                             }
                         }
                     }
-                    .disabled(!agent.available)
+                    .disabled(!isSelectableAgent(agent))
                 }
             }
         } header: {
@@ -377,11 +381,11 @@ struct AlleycatAddServerSheet: View {
     }
 
     private var availableAgents: [AppAlleycatAgentInfo] {
-        agents.filter(\.available)
+        agents.filter(isSelectableAgent)
     }
 
     private var selectedAgents: [AppAlleycatAgentInfo] {
-        agents.filter { $0.available && selectedAgentNames.contains($0.name) }
+        agents.filter { isSelectableAgent($0) && selectedAgentNames.contains($0.name) }
     }
 
     private var canConnect: Bool {
@@ -393,6 +397,19 @@ struct AlleycatAddServerSheet: View {
             selectedAgentNames.remove(agent.name)
         } else {
             selectedAgentNames.insert(agent.name)
+        }
+    }
+
+    private func isSelectableAgent(_ agent: AppAlleycatAgentInfo) -> Bool {
+        agent.available || isDroidAgent(agent)
+    }
+
+    private func isDroidAgent(_ agent: AppAlleycatAgentInfo) -> Bool {
+        switch agent.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "droid", "factory", "factory-droid", "factory_droid", "factory droid":
+            return true
+        default:
+            return agent.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "droid"
         }
     }
 
@@ -427,7 +444,13 @@ struct AlleycatAddServerSheet: View {
                     agents = loaded
                     selectedAgentNames = Set(
                         loaded
-                            .filter { $0.available && !AgentRuntimeKind.isBetaAgentName($0.name, displayName: $0.displayName) }
+                            .filter {
+                                isSelectableAgent($0)
+                                    && !AgentRuntimeKind.isBetaAgentName(
+                                        $0.name,
+                                        displayName: $0.displayName
+                                    )
+                            }
                             .map(\.name)
                     )
                     isLoadingAgents = false

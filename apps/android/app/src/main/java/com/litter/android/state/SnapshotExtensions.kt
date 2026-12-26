@@ -201,7 +201,7 @@ private fun modelProviderDisplayLabel(provider: String?): String? {
 
     return when (val normalized = trimmed.lowercase()) {
         "anthropic", "claude", "claude-code", "claude_code" -> "Claude"
-        "opencode", "open-code", "open_code" -> "opencode"
+        "opencode", "open-code", "open_code", "open code" -> "opencode"
         "pi", "pi.dev", "pidev" -> "Pi"
         "openai", "codex" -> "Codex"
         else -> {

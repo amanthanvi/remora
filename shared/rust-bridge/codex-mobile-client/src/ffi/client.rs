@@ -32,6 +32,33 @@ async fn rpc_runtime<T: serde::de::DeserializeOwned>(
         .map_err(|error| ClientError::Rpc(error.to_string()))
 }
 
+fn normalize_default_models(models: &mut [types::ModelInfo]) {
+    let preferred_index = models
+        .iter()
+        .position(|model| {
+            model.agent_runtime_kind == types::AgentRuntimeKind::Codex
+                && model.id == "gpt-5.5"
+        })
+        .or_else(|| {
+            models.iter().position(|model| {
+                model.agent_runtime_kind == types::AgentRuntimeKind::Pi
+                    && model.id == "openai-codex/gpt-5.5"
+            })
+        })
+        .or_else(|| {
+            models.iter().position(|model| {
+                model.agent_runtime_kind == types::AgentRuntimeKind::Codex && model.is_default
+            })
+        })
+        .or_else(|| models.iter().position(|model| model.is_default));
+
+    if let Some(default_index) = preferred_index {
+        for (index, model) in models.iter_mut().enumerate() {
+            model.is_default = index == default_index;
+        }
+    }
+}
+
 fn convert_params<M, U>(params: M) -> Result<U, ClientError>
 where
     M: TryInto<U, Error = crate::RpcClientError>,
@@ -832,16 +859,33 @@ impl AppClient {
             let params: upstream::ModelListParams = params.into();
             let mut models = Vec::new();
             let mut seen_model_ids = std::collections::HashSet::new();
+            let mut successful_runtime_count = 0usize;
             for runtime_kind in runtime_kinds {
                 let mut request_params = params.clone();
+                let mut runtime_returned_page = false;
                 loop {
-                    let page: upstream::ModelListResponse = rpc_runtime(
+                    let page: upstream::ModelListResponse = match rpc_runtime(
                         c.as_ref(),
                         &server_id,
                         runtime_kind,
                         req!(server_id, ModelList, request_params.clone()),
                     )
-                    .await?;
+                    .await
+                    {
+                        Ok(page) => {
+                            runtime_returned_page = true;
+                            page
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                server_id,
+                                ?runtime_kind,
+                                %error,
+                                "refresh_models: runtime model/list failed"
+                            );
+                            break;
+                        }
+                    };
                     for model in page.data {
                         let mut model_info = types::ModelInfo::from(model);
                         model_info.agent_runtime_kind = runtime_kind;
@@ -855,7 +899,16 @@ impl AppClient {
                     };
                     request_params.cursor = Some(next_cursor);
                 }
+                if runtime_returned_page {
+                    successful_runtime_count += 1;
+                }
             }
+            if successful_runtime_count == 0 {
+                return Err(ClientError::Rpc(
+                    "failed to refresh models for all runtimes".to_string(),
+                ));
+            }
+            normalize_default_models(&mut models);
             c.app_store.update_server_models(&server_id, Some(models));
             Ok(())
         })
@@ -2727,11 +2780,15 @@ Widget construction guidelines (for reference when making UI decisions):\n\n\
 mod tests {
     use super::{
         ImageViewSource, choose_saved_app_update_server_id, image_read_command,
-        is_mobile_hidden_skill, normalized_image_path, splice_generative_ui_preamble,
+        is_mobile_hidden_skill, normalize_default_models, normalized_image_path,
+        splice_generative_ui_preamble,
     };
     use crate::store::snapshot::ServerTransportDiagnostics;
     use crate::store::{AppSnapshot, ServerHealthSnapshot, ServerSnapshot};
-    use crate::types::models::{AbsolutePath, AppDynamicToolSpec, SkillMetadata, SkillScope};
+    use crate::types::models::{
+        AbsolutePath, AppDynamicToolSpec, ModelInfo, SkillMetadata, SkillScope,
+    };
+    use crate::types::{AgentRuntimeKind, ReasoningEffort};
     use crate::widget_guidelines::GENERATIVE_UI_PREAMBLE;
     use std::collections::HashMap;
 
@@ -2794,6 +2851,56 @@ mod tests {
                 .collect::<HashMap<_, _>>(),
             ..AppSnapshot::default()
         }
+    }
+
+    fn model(id: &str, runtime: AgentRuntimeKind, is_default: bool) -> ModelInfo {
+        ModelInfo {
+            id: id.to_string(),
+            model: id.rsplit('/').next().unwrap_or(id).to_string(),
+            upgrade: None,
+            upgrade_model: None,
+            upgrade_copy: None,
+            model_link: None,
+            migration_markdown: None,
+            availability_nux_message: None,
+            display_name: id.to_string(),
+            description: String::new(),
+            hidden: false,
+            supported_reasoning_efforts: Vec::new(),
+            default_reasoning_effort: ReasoningEffort::Medium,
+            input_modalities: Vec::new(),
+            supports_personality: false,
+            is_default,
+            agent_runtime_kind: runtime,
+        }
+    }
+
+    #[test]
+    fn normalize_default_models_prefers_codex_gpt_55() {
+        let mut models = vec![
+            model("github-copilot/claude-haiku-4.5", AgentRuntimeKind::Pi, true),
+            model("gpt-5.5", AgentRuntimeKind::Codex, true),
+            model("openai-codex/gpt-5.5", AgentRuntimeKind::Pi, false),
+        ];
+
+        normalize_default_models(&mut models);
+
+        assert!(!models[0].is_default);
+        assert!(models[1].is_default);
+        assert!(!models[2].is_default);
+    }
+
+    #[test]
+    fn normalize_default_models_prefers_pi_codex_gpt_55_without_codex_runtime() {
+        let mut models = vec![
+            model("github-copilot/claude-haiku-4.5", AgentRuntimeKind::Pi, true),
+            model("openai-codex/gpt-5.5", AgentRuntimeKind::Pi, false),
+        ];
+
+        normalize_default_models(&mut models);
+
+        assert!(!models[0].is_default);
+        assert!(models[1].is_default);
     }
 
     #[test]

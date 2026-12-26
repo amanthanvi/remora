@@ -48,9 +48,13 @@ pub fn agent_runtime_kind(name: &str, display_name: &str) -> Option<AgentRuntime
     match candidate {
         "codex" => Some(AgentRuntimeKind::Codex),
         "pi" | "pi.dev" | "pidev" => Some(AgentRuntimeKind::Pi),
-        "opencode" | "open-code" | "open_code" => Some(AgentRuntimeKind::Opencode),
+        "opencode" | "open-code" | "open_code" | "open code" => {
+            Some(AgentRuntimeKind::Opencode)
+        }
         "claude" | "claude-code" | "claude_code" => Some(AgentRuntimeKind::Claude),
-        "droid" | "factory" | "factory-droid" | "factory_droid" => Some(AgentRuntimeKind::Droid),
+        "droid" | "factory" | "factory-droid" | "factory_droid" | "factory droid" => {
+            Some(AgentRuntimeKind::Droid)
+        }
         _ if display_name == "codex" => Some(AgentRuntimeKind::Codex),
         _ if display_name == "pi" || display_name == "pi.dev" => Some(AgentRuntimeKind::Pi),
         _ if display_name == "opencode" || display_name == "open code" => {
@@ -639,7 +643,7 @@ mod tests {
             Some(AgentRuntimeKind::Pi)
         );
         assert_eq!(
-            agent_runtime_kind("open-code", "opencode"),
+            agent_runtime_kind("open code", "opencode"),
             Some(AgentRuntimeKind::Opencode)
         );
         assert_eq!(
@@ -647,7 +651,7 @@ mod tests {
             Some(AgentRuntimeKind::Claude)
         );
         assert_eq!(
-            agent_runtime_kind("factory-droid", "Factory Droid"),
+            agent_runtime_kind("factory droid", "Factory Droid"),
             Some(AgentRuntimeKind::Droid)
         );
     }

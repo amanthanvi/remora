@@ -1180,6 +1180,9 @@ impl AppStoreReducer {
         {
             let mut snapshot = self.snapshot.write().expect("app store lock poisoned");
             if let Some(server) = snapshot.servers.get_mut(server_id) {
+                if server.agent_runtimes != runtimes {
+                    server.available_models = None;
+                }
                 server.agent_runtimes = runtimes;
             }
         }
@@ -3469,6 +3472,28 @@ mod tests {
         }
     }
 
+    fn make_model(id: &str, runtime: AgentRuntimeKind) -> crate::types::ModelInfo {
+        crate::types::ModelInfo {
+            id: id.to_string(),
+            model: id.to_string(),
+            upgrade: None,
+            upgrade_model: None,
+            upgrade_copy: None,
+            model_link: None,
+            migration_markdown: None,
+            availability_nux_message: None,
+            display_name: id.to_string(),
+            description: String::new(),
+            hidden: false,
+            supported_reasoning_efforts: Vec::new(),
+            default_reasoning_effort: crate::types::ReasoningEffort::Medium,
+            input_modalities: Vec::new(),
+            supports_personality: false,
+            is_default: false,
+            agent_runtime_kind: runtime,
+        }
+    }
+
     #[test]
     fn sync_thread_list_for_runtime_tags_threads() {
         let reducer = AppStoreReducer::new();
@@ -3496,6 +3521,10 @@ mod tests {
         let reducer = AppStoreReducer::new();
         let config = make_server_config("srv");
         reducer.upsert_server(&config, ServerHealthSnapshot::Connected, false);
+        reducer.update_server_models(
+            "srv",
+            Some(vec![make_model("gpt-5.5", AgentRuntimeKind::Codex)]),
+        );
 
         reducer.update_server_agent_runtimes(
             "srv",
@@ -3511,6 +3540,7 @@ mod tests {
         let server = snapshot.servers.get("srv").unwrap();
         assert_eq!(server.agent_runtimes.len(), 1);
         assert_eq!(server.agent_runtimes[0].kind, AgentRuntimeKind::Opencode);
+        assert!(server.available_models.is_none());
     }
 
     #[test]

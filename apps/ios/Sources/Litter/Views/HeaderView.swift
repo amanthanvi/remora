@@ -303,7 +303,8 @@ struct ConversationModelPickerPanel: View {
         .padding(.top, 8)
         .padding(.bottom, 8)
         .task(id: thread.key) {
-            await appModel.loadConversationMetadataIfNeeded(serverId: thread.key.serverId)
+            await appModel.refreshAvailableModels(serverId: thread.key.serverId)
+            await appModel.loadRateLimitsIfNeeded(serverId: thread.key.serverId)
         }
     }
 

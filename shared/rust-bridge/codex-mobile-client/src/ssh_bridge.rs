@@ -101,7 +101,8 @@ pub async fn probe_remote_agents(
     }
 
     let script = format!(
-        "{PROFILE_INIT}\n{}",
+        "{PROFILE_INIT}\n{}\n{}",
+        crate::ssh_scripts::posix::PACKAGE_MANAGER_PROBE,
         r#"find_cmd() {
   cmd="$1"
   case "$cmd" in
@@ -154,7 +155,11 @@ probe_one_executes() {
 
 probe_one claude claude
 probe_one pi pi-coding-agent pi
-probe_one_executes opencode opencode
+probe_one_executes opencode \
+  opencode \
+  "${_litter_npm_global_bin:+$_litter_npm_global_bin/opencode}" \
+  "${_litter_pnpm_global_bin:+$_litter_pnpm_global_bin/opencode}" \
+  "${_litter_bun_global_bin:+$_litter_bun_global_bin/opencode}"
 probe_one codex codex"#
     );
     let result = ssh.exec_shell(&script, shell).await?;
@@ -796,7 +801,9 @@ fn parse_agent_probe(stdout: &str) -> Vec<RemoteAgentAvailability> {
             let kind = match cmd {
                 "claude" => AgentRuntimeKind::Claude,
                 "pi" | "pi-coding-agent" => AgentRuntimeKind::Pi,
-                "opencode" => AgentRuntimeKind::Opencode,
+                "opencode" | "open-code" | "open_code" | "open code" => {
+                    AgentRuntimeKind::Opencode
+                }
                 "codex" => AgentRuntimeKind::Codex,
                 _ => return None,
             };
@@ -892,5 +899,35 @@ fn runtime_display_name(kind: AgentRuntimeKind) -> &'static str {
         AgentRuntimeKind::Opencode => "OpenCode",
         AgentRuntimeKind::Claude => "Claude",
         AgentRuntimeKind::Droid => "Droid",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_agent_probe_maps_opencode_aliases() {
+        let parsed = parse_agent_probe(
+            "opencode\t/usr/local/bin/opencode\nopen-code\t/opt/bin/opencode\nopen code\t\n",
+        );
+
+        assert_eq!(
+            parsed,
+            vec![
+                RemoteAgentAvailability {
+                    kind: AgentRuntimeKind::Opencode,
+                    status: AgentAvailabilityStatus::Available,
+                },
+                RemoteAgentAvailability {
+                    kind: AgentRuntimeKind::Opencode,
+                    status: AgentAvailabilityStatus::Available,
+                },
+                RemoteAgentAvailability {
+                    kind: AgentRuntimeKind::Opencode,
+                    status: AgentAvailabilityStatus::AgentCliMissing,
+                },
+            ]
+        );
     }
 }

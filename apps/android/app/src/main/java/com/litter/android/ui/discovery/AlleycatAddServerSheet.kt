@@ -130,7 +130,9 @@ fun AlleycatAddServerSheet(
                 if (parsedParams?.nodeId == params.nodeId) {
                     agents = loaded
                     selectedAgentNames = loaded
-                        .filter { it.available && !isBetaAgentName(it.name, it.displayName) }
+                        .filter {
+                            isSelectableAgent(it) && !isBetaAgentName(it.name, it.displayName)
+                        }
                         .map { it.name }
                         .toSet()
                     isLoadingAgents = false
@@ -200,7 +202,9 @@ fun AlleycatAddServerSheet(
 
     fun connect() {
         val params = parsedParams ?: return
-        val selectedAgents = agents.filter { it.available && it.name in selectedAgentNames }
+        val selectedAgents = agents.filter {
+            isSelectableAgent(it) && it.name in selectedAgentNames
+        }
         val fallbackAgent = selectedAgents.firstOrNull() ?: return
         val trimmedDisplay = displayName.trim()
         val resolvedName = trimmedDisplay.ifEmpty { suggestedDisplayName(params) }
@@ -246,9 +250,14 @@ fun AlleycatAddServerSheet(
         }
     }
 
-    val availableAgents = agents.filter { it.available }
-    val selectedAgents = agents.filter { it.available && it.name in selectedAgentNames }
-    val canConnect = !isConnecting && !isLoadingAgents && parsedParams != null && selectedAgents.isNotEmpty()
+    val availableAgents = agents.filter(::isSelectableAgent)
+    val selectedAgents = agents.filter {
+        isSelectableAgent(it) && it.name in selectedAgentNames
+    }
+    val canConnect = !isConnecting
+        && !isLoadingAgents
+        && parsedParams != null
+        && selectedAgents.isNotEmpty()
 
     if (showScanner) {
         QrScannerScreen(
@@ -418,9 +427,10 @@ fun AlleycatAddServerSheet(
                     else -> agents.forEach { agent ->
                         AgentRow(
                             agent = agent,
+                            selectable = isSelectableAgent(agent),
                             selected = agent.name in selectedAgentNames,
                             onCheckedChange = { checked ->
-                                if (agent.available) {
+                                if (isSelectableAgent(agent)) {
                                     selectedAgentNames = if (checked) {
                                         selectedAgentNames + agent.name
                                     } else {
@@ -467,6 +477,7 @@ fun AlleycatAddServerSheet(
 @Composable
 private fun AgentRow(
     agent: AppAlleycatAgentInfo,
+    selectable: Boolean,
     selected: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -480,7 +491,7 @@ private fun AgentRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (agent.available) {
+                if (selectable) {
                     Modifier.clickable { onCheckedChange(!selected) }
                 } else {
                     Modifier
@@ -492,7 +503,7 @@ private fun AgentRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = agent.displayName,
-                    color = if (agent.available) LitterTheme.textPrimary else LitterTheme.textMuted,
+                    color = if (selectable) LitterTheme.textPrimary else LitterTheme.textMuted,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                 )
@@ -507,7 +518,7 @@ private fun AgentRow(
                 fontSize = 11.sp,
             )
         }
-        if (!agent.available) {
+        if (!selectable) {
             Text("Unavailable", color = LitterTheme.textMuted, fontSize = 11.sp)
         } else {
             Checkbox(
@@ -518,6 +529,25 @@ private fun AgentRow(
             )
         }
     }
+}
+
+private fun isSelectableAgent(agent: AppAlleycatAgentInfo): Boolean =
+    agent.available || isDroidAgent(agent)
+
+private val droidAgentNames = setOf(
+    "droid",
+    "factory",
+    "factory-droid",
+    "factory_droid",
+    "factory droid",
+)
+
+private fun isDroidAgent(agent: AppAlleycatAgentInfo): Boolean {
+    val name = agent.name.trim().lowercase()
+    if (name in droidAgentNames) {
+        return true
+    }
+    return agent.displayName.trim().lowercase() == "droid"
 }
 
 

@@ -158,6 +158,11 @@ struct HomeModelChip: View {
         }
         .onChange(of: showSheet) { _, isPresented in
             onSheetStateChange(isPresented)
+            if isPresented, let serverId {
+                Task {
+                    await appModel.refreshAvailableModels(serverId: serverId)
+                }
+            }
         }
         .task(id: serverId) {
             guard let serverId else { return }

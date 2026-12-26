@@ -705,7 +705,9 @@ fn parse_ssh_bridge_runtime_kinds(value: Option<&str>) -> Vec<AgentRuntimeKind> 
             "codex" => Some(AgentRuntimeKind::Codex),
             "claude" => Some(AgentRuntimeKind::Claude),
             "pi" => Some(AgentRuntimeKind::Pi),
-            "opencode" | "open-code" | "open_code" => Some(AgentRuntimeKind::Opencode),
+            "opencode" | "open-code" | "open_code" | "open code" => {
+                Some(AgentRuntimeKind::Opencode)
+            }
             _ => None,
         })
         .fold(Vec::new(), |mut acc, kind| {
@@ -1176,6 +1178,14 @@ mod tests {
             }
             other => panic!("expected ssh bridge reconnect plan, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_ssh_bridge_runtime_kinds_accepts_opencode_aliases() {
+        assert_eq!(
+            parse_ssh_bridge_runtime_kinds(Some("open-code,open_code,open code,opencode")),
+            vec![AgentRuntimeKind::Opencode]
+        );
     }
 
     #[test]

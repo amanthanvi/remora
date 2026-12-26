@@ -310,7 +310,7 @@ enum HomeDashboardSupport {
                     return .claude
                 case "pi":
                     return .pi
-                case "opencode":
+                case "opencode", "open-code", "open_code", "open code":
                     return .opencode
                 case "droid", "factory", "factory-droid", "factory_droid", "factory droid":
                     return .droid

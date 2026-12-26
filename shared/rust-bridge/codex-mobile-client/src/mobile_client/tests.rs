@@ -646,6 +646,25 @@ mod mobile_client_tests {
     }
 
     #[test]
+    fn alleycat_droid_is_selectable_despite_stale_availability_probe() {
+        let droid = AlleycatAgentInfo {
+            name: "droid".to_string(),
+            display_name: "Droid".to_string(),
+            wire: AlleycatAgentWire::Jsonl,
+            available: false,
+        };
+        let claude = AlleycatAgentInfo {
+            name: "claude".to_string(),
+            display_name: "Claude".to_string(),
+            wire: AlleycatAgentWire::Jsonl,
+            available: false,
+        };
+
+        assert!(alleycat_agent_selectable(&droid, AgentRuntimeKind::Droid));
+        assert!(!alleycat_agent_selectable(&claude, AgentRuntimeKind::Claude));
+    }
+
+    #[test]
     fn thread_runtime_infers_claude_from_existing_thread_model() {
         let client = MobileClient::new();
         let key = ThreadKey {

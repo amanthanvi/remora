@@ -470,6 +470,10 @@ fn alleycat_runtime_agent_names(
         .join(",")
 }
 
+fn alleycat_agent_selectable(agent: &AlleycatAgentInfo, runtime_kind: AgentRuntimeKind) -> bool {
+    agent.available || runtime_kind == AgentRuntimeKind::Droid
+}
+
 fn missing_runtime_kinds(
     existing_runtime_kinds: &[AgentRuntimeKind],
     requested_runtime_kinds: &HashSet<AgentRuntimeKind>,
@@ -1132,7 +1136,9 @@ impl MobileClient {
             .await?
             .into_iter()
             .filter_map(|agent| {
-                if !selected_agent_names.is_empty() && !selected_agent_names.contains(&agent.name) {
+                if !selected_agent_names.is_empty()
+                    && !selected_agent_names.contains(&agent.name)
+                {
                     return None;
                 }
                 let runtime_kind =
@@ -1140,7 +1146,7 @@ impl MobileClient {
                 if !seen_runtime_kinds.insert(runtime_kind) {
                     return None;
                 }
-                (agent.available).then_some((runtime_kind, agent))
+                alleycat_agent_selectable(&agent, runtime_kind).then_some((runtime_kind, agent))
             })
             .collect::<Vec<_>>();
         let runtime_agents = if requested_agents.is_empty() {

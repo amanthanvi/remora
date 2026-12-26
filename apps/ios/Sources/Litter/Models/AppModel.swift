@@ -1788,7 +1788,12 @@ final class AppModel {
 
     func loadAvailableModelsIfNeeded(serverId: String) async {
         guard let server = snapshot?.serverSnapshot(for: serverId), server.isConnected else { return }
-        guard server.availableModels == nil else { return }
+        guard serverNeedsModelRefresh(server) else { return }
+        await refreshAvailableModels(serverId: serverId)
+    }
+
+    func refreshAvailableModels(serverId: String) async {
+        guard let server = snapshot?.serverSnapshot(for: serverId), server.isConnected else { return }
         guard !loadingModelServerIds.contains(serverId) else { return }
         loadingModelServerIds.insert(serverId)
         defer { loadingModelServerIds.remove(serverId) }
@@ -2048,7 +2053,7 @@ final class AppModel {
 
     private func hasFreshConversationMetadata(for serverId: String) -> Bool {
         guard let server = snapshot?.serverSnapshot(for: serverId) else { return false }
-        let hasModels = server.availableModels != nil
+        let hasModels = !serverNeedsModelRefresh(server)
         let hasRateLimits = server.account == nil || server.rateLimits != nil
         if hasModels && hasRateLimits {
             return true
@@ -2056,6 +2061,17 @@ final class AppModel {
 
         guard let lastLoad = recentConversationMetadataLoads[serverId] else { return false }
         return Date().timeIntervalSince(lastLoad) < 10
+    }
+
+    private func serverNeedsModelRefresh(_ server: AppServerSnapshot) -> Bool {
+        guard let models = server.availableModels else { return true }
+        let availableRuntimeKinds = server.agentRuntimes
+            .filter(\.available)
+            .map(\.kind)
+        guard !availableRuntimeKinds.isEmpty else { return models.isEmpty }
+        return availableRuntimeKinds.contains { runtimeKind in
+            !models.contains { $0.agentRuntimeKind == runtimeKind }
+        }
     }
 
     private func restoreCachedThreadSnapshotIfNeeded(for key: ThreadKey?) {
